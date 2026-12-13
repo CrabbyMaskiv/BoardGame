@@ -1,0 +1,20 @@
+{
+  "Name": "Klay Thompson",
+  "Shooting": 5,
+  "Vertical": 1,
+  "Lateral": 4,
+  "Physicality": 4,
+  "Handling": 1,
+  "Speed": 2,
+  "StaminaMax": 50,
+  "ProficiencyBonus": {},
+  "Skills": [
+    "BoardGame.StepbackShotSkill",
+    "BoardGame.PumpFakeSkill",
+    "BoardGame.EntangleSkill"
+  ],
+  "Buffs": [
+    "BoardGame.Buffs.CatchAndShootBuff",
+    "BoardGame.Buffs.ThreePointerBuff"
+  ]
+}

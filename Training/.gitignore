@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+/trajectories.jsonl
+/trajectories.model.pt
+/artifacts/

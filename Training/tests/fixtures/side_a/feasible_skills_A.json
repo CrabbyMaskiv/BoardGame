@@ -1,0 +1,225 @@
+{
+  "schema_version": 2,
+  "snapshot_id": "b55a40f79c0d4c7d994bb9b2dd7c57df",
+  "side": 0,
+  "current_turn_side": 0,
+  "current_offense_side": 0,
+  "is_current_turn": true,
+  "actions": [
+    {
+      "action_id": "pass",
+      "command": "pass",
+      "actor": {
+        "side": 0,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "j",
+          "kind": "player",
+          "optional": false,
+          "note": "teammate index",
+          "targets": [
+            {
+              "side": 0,
+              "index": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "action_id": "shoot",
+      "command": "shoot",
+      "actor": {
+        "side": 0,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": []
+    },
+    {
+      "action_id": "block",
+      "command": "block",
+      "actor": {
+        "side": 0,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": []
+    },
+    {
+      "action_id": "accelerate",
+      "command": "accelerate",
+      "actor": {
+        "side": 0,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "angle",
+          "kind": "continuous",
+          "optional": false,
+          "note": "direction angle in radians",
+          "min": 0,
+          "max": 6.2832,
+          "min_inclusive": true,
+          "max_inclusive": true
+        }
+      ]
+    },
+    {
+      "action_id": "changedirection",
+      "command": "changedirection",
+      "actor": {
+        "side": 0,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "angle",
+          "kind": "continuous",
+          "optional": false,
+          "note": "direction angle in radians",
+          "min": 0,
+          "max": 6.2832,
+          "min_inclusive": true,
+          "max_inclusive": true
+        }
+      ]
+    },
+    {
+      "action_id": "stop",
+      "command": "stop",
+      "actor": {
+        "side": 0,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": []
+    },
+    {
+      "action_id": "move",
+      "command": "move",
+      "actor": {
+        "side": 0,
+        "index": 1
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "dist",
+          "kind": "continuous",
+          "optional": false,
+          "note": "move distance (ft); upper bound estimated from current mobility and speed-up marker, contest interference not accounted",
+          "min": 0,
+          "max": 10,
+          "min_inclusive": false,
+          "max_inclusive": true
+        },
+        {
+          "name": "r",
+          "kind": "continuous",
+          "optional": false,
+          "note": "curvature (1/radius), range -0.1~0.1, 0 = straight line, negative bends the other way",
+          "min": -0.1,
+          "max": 0.1,
+          "min_inclusive": true,
+          "max_inclusive": true
+        },
+        {
+          "name": "angle",
+          "kind": "continuous",
+          "optional": false,
+          "note": "direction angle in radians",
+          "min": 0,
+          "max": 6.2832,
+          "min_inclusive": true,
+          "max_inclusive": true
+        }
+      ]
+    },
+    {
+      "action_id": "block",
+      "command": "block",
+      "actor": {
+        "side": 0,
+        "index": 1
+      },
+      "skill_id": null,
+      "parameters": []
+    },
+    {
+      "action_id": "screen",
+      "command": "screen",
+      "actor": {
+        "side": 0,
+        "index": 1
+      },
+      "skill_id": null,
+      "parameters": []
+    },
+    {
+      "action_id": "accelerate",
+      "command": "accelerate",
+      "actor": {
+        "side": 0,
+        "index": 1
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "angle",
+          "kind": "continuous",
+          "optional": false,
+          "note": "direction angle in radians",
+          "min": 0,
+          "max": 6.2832,
+          "min_inclusive": true,
+          "max_inclusive": true
+        }
+      ]
+    },
+    {
+      "action_id": "changedirection",
+      "command": "changedirection",
+      "actor": {
+        "side": 0,
+        "index": 1
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "angle",
+          "kind": "continuous",
+          "optional": false,
+          "note": "direction angle in radians",
+          "min": 0,
+          "max": 6.2832,
+          "min_inclusive": true,
+          "max_inclusive": true
+        }
+      ]
+    },
+    {
+      "action_id": "stop",
+      "command": "stop",
+      "actor": {
+        "side": 0,
+        "index": 1
+      },
+      "skill_id": null,
+      "parameters": []
+    },
+    {
+      "action_id": "proceed",
+      "command": "proceed",
+      "actor": null,
+      "skill_id": null,
+      "parameters": []
+    }
+  ]
+}

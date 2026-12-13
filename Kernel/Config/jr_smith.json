@@ -1,0 +1,20 @@
+{
+  "Name": "JR Smith",
+  "Shooting": 4,
+  "Vertical": 2,
+  "Lateral": 4,
+  "Physicality": 1,
+  "Handling": 3,
+  "Speed": 2,
+  "StaminaMax": 50,
+  "ProficiencyBonus": {},
+  "Skills": [
+    "BoardGame.PullUpShotSkill",
+    "BoardGame.ToughShotSkill",
+    "BoardGame.EntangleSkill"
+  ],
+  "Buffs": [
+    "BoardGame.Buffs.StreakShooterBuff",
+    "BoardGame.Buffs.BigHeartBuff"
+  ]
+}

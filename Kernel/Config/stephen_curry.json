@@ -1,0 +1,22 @@
+{
+  "Name": "Stephen Curry",
+  "Shooting": 5,
+  "Vertical": 0,
+  "Lateral": 2,
+  "Physicality": 1,
+  "Handling": 4,
+  "Speed": 3,
+  "StaminaMax": 50,
+  "ProficiencyBonus": {},
+  "Skills": [
+    "BoardGame.GravitySkill",
+    "BoardGame.SmallBigSkill",
+    "BoardGame.AnkleBreakerSkill",
+    "BoardGame.CreativePassSkill",
+    "BoardGame.PocketPassSkill"
+  ],
+  "Buffs": [
+    "BoardGame.Buffs.ReduceShootCostBuff",
+    "BoardGame.Buffs.ThreePointMasterBuff"
+  ]
+}

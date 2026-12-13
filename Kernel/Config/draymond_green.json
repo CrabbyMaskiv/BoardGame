@@ -1,0 +1,21 @@
+{
+  "Name": "Draymond Green",
+  "Shooting": 2,
+  "Vertical": 3,
+  "Lateral": 5,
+  "Physicality": 5,
+  "Handling": 3,
+  "Speed": 2,
+  "StaminaMax": 50,
+  "ProficiencyBonus": {},
+  "Skills": [
+    "BoardGame.HelpDefenseSkill",
+    "BoardGame.GambleStealSkill",
+    "BoardGame.DefensiveCommandSkill"
+  ],
+  "Buffs": [
+    "BoardGame.Buffs.MatchupDiscountBuff",
+    "BoardGame.Buffs.BlockMasterBuff",
+    "BoardGame.Buffs.HardScreenBuff"
+  ]
+}

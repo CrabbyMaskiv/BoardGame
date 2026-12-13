@@ -1,0 +1,20 @@
+{
+  "Name": "Kevin Durant",
+  "Shooting": 4,
+  "Vertical": 4,
+  "Lateral": 3,
+  "Physicality": 3,
+  "Handling": 4,
+  "Speed": 3,
+  "StaminaMax": 50,
+  "ProficiencyBonus": {},
+  "Skills": [
+    "BoardGame.CrossoverSkill",
+    "BoardGame.PullUpShotSkill"
+  ],
+  "Buffs": [
+    "BoardGame.Buffs.HighReleaseBuff",
+    "BoardGame.Buffs.ThreePointerBuff",
+    "BoardGame.Buffs.MidRangeBuff"
+  ]
+}

@@ -1,0 +1,26 @@
+# Only the two related projects and repository metadata belong here.
+/*
+!/.gitignore
+!/README.md
+!/check.ps1
+!/.github/
+!/Kernel/
+!/Training/
+
+.env
+.env.*
+!.env.example
+.venv/
+.vs/
+.idea/
+*.user
+*.suo
+*.pem
+*.pfx
+*.key
+*.pt
+*.pth
+~$*
+*.tmp
+/Kernel/docs/Student Project Proposal Form.docx
+/Kernel/docs/project-report.*

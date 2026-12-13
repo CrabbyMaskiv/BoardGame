@@ -1,0 +1,190 @@
+{
+  "schema_version": 2,
+  "snapshot_id": "58b26168f33842048c090e0f7ead4d63",
+  "score": [
+    0,
+    0
+  ],
+  "current_turn_side": 1,
+  "current_offense_side": 0,
+  "shot_clock": 0,
+  "teams": [
+    {
+      "side": 0,
+      "players": [
+        {
+          "side": 0,
+          "index": 0,
+          "name": "\u540C\u540D\u0022\u7403\u5458",
+          "position": {
+            "x": 1.234567,
+            "y": -2.345678
+          },
+          "direction_rad": 0.1234567,
+          "mobility": 4,
+          "max_mobility": 5,
+          "has_moved_this_turn": false,
+          "is_shooting": false,
+          "is_blocking": false,
+          "is_passing": true,
+          "is_screening": false,
+          "stamina": 50,
+          "stamina_max": 50,
+          "has_ball": true,
+          "speed_up_angle_rad": null,
+          "off_balance": 0,
+          "defense_foci": [
+            "Mark"
+          ],
+          "matchup_target": null,
+          "pass_target": {
+            "side": 0,
+            "index": 1
+          },
+          "abilities": {
+            "shooting": 1,
+            "vertical": 2,
+            "lateral": 3,
+            "physicality": 4,
+            "handling": 5,
+            "speed": 6
+          },
+          "feasible_skills": {
+            "move": false,
+            "pass": true,
+            "shoot": true,
+            "block": true,
+            "screen": false,
+            "steal": false,
+            "matchup": false,
+            "accelerate": true,
+            "changedirection": true,
+            "stop": true
+          },
+          "custom_skills": {},
+          "buffs": []
+        },
+        {
+          "side": 0,
+          "index": 1,
+          "name": "\u540C\u540D\u0022\u7403\u5458",
+          "position": {
+            "x": 5,
+            "y": 0
+          },
+          "direction_rad": 0,
+          "mobility": 5,
+          "max_mobility": 5,
+          "has_moved_this_turn": false,
+          "is_shooting": false,
+          "is_blocking": false,
+          "is_passing": false,
+          "is_screening": false,
+          "stamina": 50,
+          "stamina_max": 50,
+          "has_ball": false,
+          "speed_up_angle_rad": null,
+          "off_balance": 0,
+          "defense_foci": [
+            "Mark"
+          ],
+          "matchup_target": null,
+          "pass_target": null,
+          "abilities": {
+            "shooting": 2,
+            "vertical": 2,
+            "lateral": 3,
+            "physicality": 4,
+            "handling": 5,
+            "speed": 6
+          },
+          "feasible_skills": {
+            "move": true,
+            "pass": false,
+            "shoot": false,
+            "block": true,
+            "screen": true,
+            "steal": false,
+            "matchup": false,
+            "accelerate": true,
+            "changedirection": true,
+            "stop": true
+          },
+          "custom_skills": {
+            "BoardGame.CrashBoardsSkill": false
+          },
+          "buffs": [
+            {
+              "type": "BoardGame.Buffs.StreakShooterBuff",
+              "stacks": 0,
+              "turns_left": null
+            },
+            {
+              "type": "BoardGame.Buffs.PocketPassCatchBuff",
+              "stacks": null,
+              "turns_left": 2
+            }
+          ]
+        },
+        null
+      ]
+    },
+    {
+      "side": 1,
+      "players": [
+        {
+          "side": 1,
+          "index": 0,
+          "name": "Defender",
+          "position": {
+            "x": 10,
+            "y": 0
+          },
+          "direction_rad": 0,
+          "mobility": 4,
+          "max_mobility": 4,
+          "has_moved_this_turn": false,
+          "is_shooting": false,
+          "is_blocking": false,
+          "is_passing": false,
+          "is_screening": false,
+          "stamina": 50,
+          "stamina_max": 50,
+          "has_ball": false,
+          "speed_up_angle_rad": null,
+          "off_balance": 0,
+          "defense_foci": [
+            "BoxOut"
+          ],
+          "matchup_target": {
+            "side": 0,
+            "index": 1
+          },
+          "pass_target": null,
+          "abilities": {
+            "shooting": 0,
+            "vertical": 0,
+            "lateral": 0,
+            "physicality": 0,
+            "handling": 0,
+            "speed": 0
+          },
+          "feasible_skills": {
+            "move": true,
+            "pass": false,
+            "shoot": false,
+            "block": true,
+            "screen": false,
+            "steal": false,
+            "matchup": true,
+            "accelerate": true,
+            "changedirection": true,
+            "stop": true
+          },
+          "custom_skills": {},
+          "buffs": []
+        }
+      ]
+    }
+  ]
+}

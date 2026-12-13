@@ -1,0 +1,20 @@
+{
+  "Name": "Kyrie Irving",
+  "Shooting": 5,
+  "Vertical": 0,
+  "Lateral": 3,
+  "Physicality": 1,
+  "Handling": 5,
+  "Speed": 3,
+  "StaminaMax": 50,
+  "ProficiencyBonus": {},
+  "Skills": [
+    "BoardGame.SmallBigSkill",
+    "BoardGame.AnkleBreakerSkill",
+    "BoardGame.ToughShotSkill",
+    "BoardGame.CrossoverSkill"
+  ],
+  "Buffs": [
+    "BoardGame.Buffs.JugglingShotBuff"
+  ]
+}

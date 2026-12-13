@@ -1,0 +1,12 @@
+{
+  "action_id": "move",
+  "actor": {
+    "side": 1,
+    "index": 0
+  },
+  "parameters": {
+    "dist": 2.5,
+    "r": 0.03,
+    "angle": 1.2
+  }
+}

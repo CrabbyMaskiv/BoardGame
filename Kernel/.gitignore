@@ -1,0 +1,8 @@
+**/bin/
+**/obj/
+/publish/
+/artifacts/
+/.idea/
+/game_state.json
+/feasible_skills_A.json
+/feasible_skills_B.json

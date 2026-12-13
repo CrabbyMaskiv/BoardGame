@@ -1,0 +1,21 @@
+{
+  "Name": "Andre Iguodala",
+  "Shooting": 2,
+  "Vertical": 3,
+  "Lateral": 5,
+  "Physicality": 3,
+  "Handling": 2,
+  "Speed": 2,
+  "StaminaMax": 50,
+  "ProficiencyBonus": {},
+  "Skills": [
+    "BoardGame.FindRhythmSkill",
+    "BoardGame.HelpDefenseSkill",
+    "BoardGame.EntangleSkill"
+  ],
+  "Buffs": [
+    "BoardGame.Buffs.FinisherBuff",
+    "BoardGame.Buffs.MatchupDiscountBuff",
+    "BoardGame.Buffs.PhysicalDefenseBuff"
+  ]
+}

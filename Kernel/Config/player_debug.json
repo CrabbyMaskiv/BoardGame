@@ -1,0 +1,13 @@
+{
+  "Name": "示例球员",
+  "Shooting": 12,
+  "Vertical": 10,
+  "Lateral": 14,
+  "Physicality": 11,
+  "Handling": 13,
+  "Speed": 15,
+  "StaminaMax": 60,
+  "MaxMobility": 7.0,
+  "ProficiencyBonus": {},
+  "Skills": []
+}

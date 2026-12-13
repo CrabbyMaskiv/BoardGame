@@ -1,0 +1,26 @@
+{
+  "Name": "Kevin Love",
+  "Shooting": 4,
+  "Vertical": 4,
+  "Lateral": 2,
+  "Physicality": 4,
+  "Handling": 2,
+  "Speed": 2,
+  "StaminaMax": 50,
+  "ProficiencyBonus": {},
+  "Skills": [
+    "BoardGame.DeepSealSkill",
+    "BoardGame.PostUpModeSkill",
+    "BoardGame.PostUpBruiseSkill",
+    "BoardGame.PostUpFadeSkill",
+    "BoardGame.PostUpFinishSkill",
+    "BoardGame.PostUpSpinSkill",
+    "BoardGame.LobPassSkill",
+    "BoardGame.PumpFakeSkill"
+  ],
+  "Buffs": [
+    "BoardGame.Buffs.QuarterbackPassBuff",
+    "BoardGame.Buffs.ThreePointerBuff",
+    "BoardGame.Buffs.DefensiveReboundBuff"
+  ]
+}

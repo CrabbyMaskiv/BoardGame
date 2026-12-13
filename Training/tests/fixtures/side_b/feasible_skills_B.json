@@ -1,0 +1,172 @@
+{
+  "schema_version": 2,
+  "snapshot_id": "58b26168f33842048c090e0f7ead4d63",
+  "side": 1,
+  "current_turn_side": 1,
+  "current_offense_side": 0,
+  "is_current_turn": true,
+  "actions": [
+    {
+      "action_id": "move",
+      "command": "move",
+      "actor": {
+        "side": 1,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "dist",
+          "kind": "continuous",
+          "optional": false,
+          "note": "move distance (ft); upper bound estimated from current mobility and speed-up marker, contest interference not accounted",
+          "min": 0,
+          "max": 8,
+          "min_inclusive": false,
+          "max_inclusive": true
+        },
+        {
+          "name": "r",
+          "kind": "continuous",
+          "optional": false,
+          "note": "curvature (1/radius), range -0.1~0.1, 0 = straight line, negative bends the other way",
+          "min": -0.1,
+          "max": 0.1,
+          "min_inclusive": true,
+          "max_inclusive": true
+        },
+        {
+          "name": "angle",
+          "kind": "continuous",
+          "optional": false,
+          "note": "direction angle in radians",
+          "min": 0,
+          "max": 6.2832,
+          "min_inclusive": true,
+          "max_inclusive": true
+        }
+      ]
+    },
+    {
+      "action_id": "block",
+      "command": "block",
+      "actor": {
+        "side": 1,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": []
+    },
+    {
+      "action_id": "matchup",
+      "command": "matchup",
+      "actor": {
+        "side": 1,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "target",
+          "kind": "player",
+          "optional": false,
+          "note": "opponent index",
+          "targets": [
+            {
+              "side": 0,
+              "index": 0
+            },
+            {
+              "side": 0,
+              "index": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "action_id": "accelerate",
+      "command": "accelerate",
+      "actor": {
+        "side": 1,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "angle",
+          "kind": "continuous",
+          "optional": false,
+          "note": "direction angle in radians",
+          "min": 0,
+          "max": 6.2832,
+          "min_inclusive": true,
+          "max_inclusive": true
+        }
+      ]
+    },
+    {
+      "action_id": "changedirection",
+      "command": "changedirection",
+      "actor": {
+        "side": 1,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "angle",
+          "kind": "continuous",
+          "optional": false,
+          "note": "direction angle in radians",
+          "min": 0,
+          "max": 6.2832,
+          "min_inclusive": true,
+          "max_inclusive": true
+        }
+      ]
+    },
+    {
+      "action_id": "stop",
+      "command": "stop",
+      "actor": {
+        "side": 1,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": []
+    },
+    {
+      "action_id": "focus",
+      "command": "focus",
+      "actor": {
+        "side": 1,
+        "index": 0
+      },
+      "skill_id": null,
+      "parameters": [
+        {
+          "name": "focus",
+          "kind": "enum",
+          "optional": false,
+          "values": [
+            "Mark",
+            "BoxOut"
+          ]
+        },
+        {
+          "name": "enabled",
+          "kind": "boolean",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "action_id": "proceed",
+      "command": "proceed",
+      "actor": null,
+      "skill_id": null,
+      "parameters": []
+    }
+  ]
+}

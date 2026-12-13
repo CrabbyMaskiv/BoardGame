@@ -1,0 +1,17 @@
+{
+    "shooting": 5,
+    "vertical": 3,
+    "lateral": 4,
+    "physicality": 6,
+    "handling": 7,
+    "speed": 8,
+    "staminaMax": 50,
+    "maxMobility": 7,
+    "name": "Player1",
+    "proficiencyBonus": {
+        
+    },
+    "skills": [
+        
+    ]
+}

@@ -1,0 +1,25 @@
+{
+  "Name": "LeBron James",
+  "Shooting": 3,
+  "Vertical": 5,
+  "Lateral": 3,
+  "Physicality": 5,
+  "Handling": 4,
+  "Speed": 4,
+  "StaminaMax": 50,
+  "ProficiencyBonus": {},
+  "Skills": [
+    "BoardGame.SpinMoveShotSkill",
+    "BoardGame.LobPassSkill",
+    "BoardGame.PocketPassSkill",
+    "BoardGame.PostUpModeSkill",
+    "BoardGame.PostUpBruiseSkill",
+    "BoardGame.PostUpFadeSkill",
+    "BoardGame.PostUpSpinSkill"
+  ],
+  "Buffs": [
+    "BoardGame.Buffs.FinisherMasterBuff",
+    "BoardGame.Buffs.DriveKickBuff",
+    "BoardGame.Buffs.PhysicalFinishBuff"
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "rosters": [
+    [
+      "Config/lebron_james.json",
+      "Config/kyrie_irving.json",
+      "Config/jr_smith.json",
+      "Config/kevin_love.json",
+      "Config/tristan_thompson.json"
+    ],
+    [
+      "Config/lebron_james.json",
+      "Config/kyrie_irving.json",
+      "Config/jr_smith.json",
+      "Config/kevin_love.json",
+      "Config/tristan_thompson.json"
+    ]
+  ],
+  "target_score": 11,
+  "max_game_seconds": 300,
+  "max_steps": 6000,
+  "max_actions_per_phase": 6,
+  "offense_mode": "normal"
+}

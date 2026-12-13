@@ -1,0 +1,9 @@
+{
+  "rosters": [
+    ["Config/stephen_curry.json", "Config/klay_thompson.json"],
+    ["Config/lebron_james.json", "Config/kyrie_irving.json"]
+  ],
+  "target_score": 11,
+  "max_steps": 1000,
+  "offense_mode": "normal"
+}

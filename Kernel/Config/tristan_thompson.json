@@ -1,0 +1,21 @@
+{
+  "Name": "Tristan Thompson",
+  "Shooting": 0,
+  "Vertical": 4,
+  "Lateral": 3,
+  "Physicality": 4,
+  "Handling": 0,
+  "Speed": 3,
+  "StaminaMax": 50,
+  "ProficiencyBonus": {},
+  "Skills": [
+    "BoardGame.CrashBoardsSkill",
+    "BoardGame.RollSkill"
+  ],
+  "Buffs": [
+    "BoardGame.Buffs.OffensiveReboundBuff",
+    "BoardGame.Buffs.BoxOutBuff",
+    "BoardGame.Buffs.HardScreenBuff",
+    "BoardGame.Buffs.AlleyOopFinishBuff"
+  ]
+}
