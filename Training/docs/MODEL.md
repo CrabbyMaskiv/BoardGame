@@ -1,94 +1,94 @@
-当前版本见 [重心提交说明](PROCEED_FOCUS.md)：动作 104 维、总输入 2888 维、772609 参数。以下为原始 79 维结构的历史说明，旧权重不直接兼容。
+# Neural action scoring
 
-# 神经网络动作评分
+The [base model](PROCEED_FOCUS.md) uses 104 action features, 2,888 total inputs, and 772,609 parameters. The [default race-to-11 task](LEARNING.md) adds four time and command features. The architecture below documents the original 79-feature version. Its weights are incompatible with the current input layer.
 
-## 结构与大小
+## Architecture and size
 
-`model.py` 的 `QNetwork` 是状态与动作联合输入的全连接网络：
+`QNetwork` in `model.py` is a fully connected network that takes a state and a concrete action together.
 
 ```text
-2784 维状态 + 79 维具体动作
-            ↓ 拼接
+2,784 state features + 79 action features
+            ↓ Concatenate
           2863
             ↓ Linear + ReLU
            256
             ↓ Linear + ReLU
            128
-            ↓ Linear，无输出激活
-             1：Q(s, a)
+            ↓ Linear, no output activation
+             1   Q(s, a)
 ```
 
-| 层 | 参数量（包括偏置） |
+| Layer | Parameters including biases |
 |---|---:|
 | 2863 → 256 | 733,184 |
 | 256 → 128 | 32,896 |
 | 128 → 1 | 129 |
-| 合计 | 766,209 |
+| Total | 766,209 |
 
-FP32 权重约 2.92 MiB，不含 Python/PyTorch 运行时、临时张量或文件格式开销。
-第一层占约 96% 参数，将已有的稀疏技能、Buff、球员与动作特征压缩到 256 维。
-第二个 128 维隐藏层组合这些特征，再输出一个可正可负的评分。
+FP32 weights occupy about 2.92 MiB, excluding Python and PyTorch runtime memory, intermediate tensors, and file overhead.
+The first layer holds about 96% of the parameters and compresses sparse skill, buff, player, and action features into 256 values.
+A second hidden layer combines them into 128 features before producing a signed scalar score.
 
-这是针对当前最多十名球员、固定结构化输入的初始容量选择，不是通过训练验证的最优规模。
-256/128 保留了一定的非线性表达能力，且方便 CPU 批量比较候选；继续扩大第一层会明显增加参数量，而目前还没有训练效果证据支持扩大。
-先沿用现有编码，避免同时更换表示与决策架构。以后可根据学习曲线和推理耗时调整宽度，或引入共享球员编码等结构。
+This initial capacity targets fixed structured inputs for up to ten players. Training has yet to establish an optimal size.
+Widths of 256 and 128 support nonlinear features and efficient CPU batches. A wider first layer would add many parameters without evidence of better results.
+Keeping the encoding stable isolates changes to decision architecture. Future work can use learning curves and inference time to tune widths or introduce a shared player encoder.
 
-最后一层不使用 softmax 或 sigmoid：输出不是动作概率，而是计划用于估计当前决策方未来回报的 Q 值。
-随机初始化的分数只是任意偏好，不具有可靠的回报意义，也不保证比随机基线强。`train.py` 仅采集固定权重轨迹；真实训练使用 `learn.py`，奖励、更新和评估设计见 [LEARNING.md](LEARNING.md)。
+The final layer omits softmax and sigmoid because the Q-value estimates future return for the decision maker. It can fall outside the probability range.
+Randomly initialized scores express arbitrary preferences and may perform worse than random play. `train.py` collects fixed-weight trajectories. Use `learn.py` for training. See [learning design](LEARNING.md) for rewards, updates, and evaluation.
 
-## 怎样选动作
+## Action selection
 
-`policy.py` 的 `NeuralPolicy.choose_action`：
+`NeuralPolicy.choose_action` in `policy.py` follows these steps.
 
-1. 读取当前行动方的合法动作模板。
-2. 枚举离散参数组合，包括传球目标、重心种类与开关值。
-3. 每个含连续参数的组合默认采样两组距离/曲率/角度；连续参数采样在区间内部，避免浮点边界问题。也保留省略尾部可选参数的默认行为候选。
-4. 用现有 Encoder 校验并编码候选；状态只编码一次。
-5. 将候选组成批次，输入 QNetwork。
-6. 选择最高分候选，交给原环境执行；分数相同时取候选顺序中的第一个。
+1. Read the acting side's legal action templates.
+2. Enumerate discrete parameter combinations, including pass targets, focus types, and switches.
+3. By default, sample two sets of distance, curvature, and angle for each continuous combination. Sample inside the intervals to avoid floating-point boundary errors. Include candidates that omit trailing optional arguments to use engine defaults.
+4. Validate and encode candidates with the existing encoder. Encode the state once.
+5. Batch the candidates and run QNetwork.
+6. Send the highest-scoring candidate to the environment. Break ties by choosing the first candidate in generation order.
 
-proceed 始终保留为候选。神经网络模式没有额外的强制 proceed 概率；未训练模型可能持续选择免费操作，max_steps 会截断本局。
-网络只比较这次生成的有限候选，并未搜索所有连续参数。增加 `--continuous-samples` 可以扩大搜索，但也增加推理和编码开销。
-模型输入沿用当前状态，不宣称完整 Markov 性；仍有部分内核状态未导出。固定槽位 MLP 也不天然具有球员排列不变性。
+`proceed` is always available. The neural policy has no forced probability of advancing. An untrained model may repeat free actions until `max_steps` truncates the game.
+The network scores a finite sample of continuous choices. Increasing `--continuous-samples` broadens the search and raises encoding and inference costs.
+Hidden engine state limits the Markov property of observations. A fixed-slot MLP also lacks inherent invariance to player permutations.
 
-同一模型供 A/B 双方使用；Encoder 将输入转换为当前行动方视角。`learning.py` 在 TD 更新中根据下一行动方是否改变，对 bootstrap 项保留或翻转符号。
+Both teams share one model. The encoder uses the acting side's perspective. During TD updates, `learning.py` reverses the bootstrap sign when control changes sides and preserves it otherwise.
 
-## 使用
+## Usage
 
 ```powershell
 python -m pip install -r requirements-neural.txt
 
-# 默认神经网络：固定初始化种子，无任何学习更新
+# Default neural policy with a fixed initialization seed and no learning updates
 python train.py --episodes 2 --seed 12345 --model-seed 0 --config examples/training_config.json --output artifacts/runs/neural-run.jsonl
 
-# 使用保存的权重，继续采集（依然不更新）
+# Collect more trajectories with saved weights, still without updating them
 python train.py --checkpoint artifacts/runs/neural-run.model.pt --seed 12345 --config examples/training_config.json --output artifacts/runs/replay-run.jsonl
 
-# 原随机基线，保留用于比较
+# Original random baseline for comparison
 python train.py --policy random --config examples/training_config.json --output artifacts/runs/random-run.jsonl
 ```
 
-`--seed` 控制环境与候选采样；`--model-seed` 单独控制网络初始化。
-默认 CPU、一个 PyTorch 计算线程，可用 `--torch-threads` 修改线程数；这里不自动选择 GPU。
-双方、所有局都复用同一个模型。每次神经网络运行在轨迹旁独占创建 `.model.pt` 文件，已有文件不覆盖。
-`--checkpoint` 加载的是本项目带 metadata 的权重格式，使用 weights_only=True；严格检查架构、编码版本和技能词表指纹。
-重放还需要相同游戏配置、代码与运行时版本，单独保存模型不等同保存整个实验。
+`--seed` controls the environment and candidate sampling. `--model-seed` independently controls network initialization.
+The default is CPU execution with one PyTorch compute thread. Adjust `--torch-threads` to change the count. GPU selection is manual.
+Both sides reuse one model across games. Each neural run creates an exclusive `.model.pt` file beside the trajectory and refuses to overwrite existing files.
+`--checkpoint` loads the project's metadata-bearing weights with `weights_only=True`. It checks architecture, encoding version, and the skill vocabulary fingerprint strictly.
+Reproduction also requires matching game configuration, code, and runtime versions. Save these alongside the model.
 
-## 代码位置
+## Code map
 
-- `model.py / QNetwork`：网络层与 forward；forward 本身保留 PyTorch 自动求导能力，便于以后训练。
-- `model.py / create_model`：独立种子初始化，不改变调用方的全局 CPU 随机状态。
-- `model.py / save_model、load_model`：权重和编码兼容信息。
-- `policy.py / candidate_actions`：候选生成。
-- `policy.py / NeuralPolicy.choose_action`：eval + inference_mode 下批量评分，选择 argmax。
-- `train.py / main`：默认实例化 NeuralPolicy，保存权重及轨迹。
-- `train.py / choose_action`：保留原随机基线，仅在 --policy random 时调用。
+- `model.py / QNetwork` defines the layers and a forward pass that supports PyTorch autograd.
+- `model.py / create_model` initializes from an independent seed without changing the caller's global CPU random state.
+- `model.py / save_model, load_model` handle weights and encoding compatibility.
+- `policy.py / candidate_actions` generates candidates.
+- `policy.py / NeuralPolicy.choose_action` scores batches under `eval` and `inference_mode` and returns the argmax.
+- `train.py / main` creates the default NeuralPolicy and saves weights and trajectories.
+- `train.py / choose_action` runs the original random baseline only for `--policy random`.
 
-`NeuralPolicy` 推理不会产生梯度，也不会改变模型权重。`learning.py` / `learn.py` 单独实现 optimizer、Huber loss、backward、目标网络与训练循环。
-轨迹 reset 行记录模型信息；step 行的 decision 包含候选数与选中动作的 q_score。
+`NeuralPolicy` inference produces no gradients or weight changes. `learning.py` and `learn.py` implement the optimizer, Huber loss, backward pass, target network, and training loop separately.
+Trajectory reset rows record model details. Each step's `decision` includes the candidate count and selected `q_score`.
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-模型测试检查网络参数量、批量输出、动作输入影响、初始化复现、候选合法性、最高分选择、权重不变、权重读写兼容及真实环境运行。
+Model tests cover parameter counts, batched outputs, sensitivity to action inputs, reproducible initialization, candidate legality, highest-score selection, unchanged weights, save/load compatibility, and live environment execution.

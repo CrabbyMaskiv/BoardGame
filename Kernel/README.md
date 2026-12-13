@@ -1,166 +1,111 @@
-# 篮球桌游调试工具
+# Basketball board game debugger
 
-实现代码位于 `src/`，独立验证项目位于 `tests/`，规则书位于 [docs/规则书.md](docs/规则书.md)。完整布局见 [目录说明](docs/STRUCTURE.md)。
+The engine lives in `src/` and the standalone verification project in `tests/`. See the [rulebook](docs/Rulebook.md) and [directory guide](docs/STRUCTURE.md).
 
-## 编译运行
+## Build and run
 
-### 方法1: 使用 .NET SDK (推荐)
+Install the [.NET SDK](https://dotnet.microsoft.com/download) (8.0 or later). From `Kernel`, run
 
-1. 安装 .NET SDK 8.0 或更高版本: https://dotnet.microsoft.com/download
-2. 在项目目录运行:
-   ```
-   dotnet build
-   dotnet run
-   ```
+```powershell
+dotnet build
+dotnet run
+```
 
-也可运行 `./build.ps1`（内部调用 dotnet build）。测试是独立项目：
+`./build.ps1` also runs `dotnet build`. The game no longer includes the test code or the old `dotnet run -- verify` command. Run the [test project](tests/README.md) separately.
 
 ```powershell
 dotnet run --project tests/BoardGame.Tests.csproj
 ```
 
-旧 `dotnet run -- verify` 已移除，测试代码不再编入游戏程序。
+## Training
 
-## 使用说明
+Build the engine first, then call Python's `GameEnvironment` from `Training`. The command `dotnet bin/Debug/net8.0-windows/BoardGame.dll train` exchanges one JSON object per line over standard input and output. Logs go to standard error. A normal launch starts `ConsoleCommandLoop`.
 
-### 训练入口
+Both modes use `CommandDispatcher` for commands and `RosterLoader` for players. Training uses `SnapshotWriter` to serialize states and action templates in memory. It opens no window and writes no per-step snapshots. See the [training bridge](../Training/docs/BRIDGE.md) for configuration, examples, and limitations.
 
-先运行 `dotnet build`，再从 Training 目录调用 Python 的 `GameEnvironment`。
-底层入口是 `dotnet bin/Debug/net8.0-windows/BoardGame.dll train`，使用标准输入/输出上的单行 JSON 协议，日志写标准错误；普通启动进入 `ConsoleCommandLoop`。
-控制台和训练端共同复用 `CommandDispatcher` 的命令处理，以及 `RosterLoader` 的角色加载。
-训练模式不打开可视化窗口，也不写每步快照文件；状态和动作模板直接复用 SnapshotWriter 的序列化方法。
-结构、配置、运行示例和限制见 [训练接口说明](../Training/docs/BRIDGE.md)。
+Standard and custom passes store the pending skill instance in `Player.PendingPass`. Snapshots and turn resolution use that instance so skills such as Pocket Pass retain their intended receiver.
 
-自定义传球与普通传球共同通过 Player.PendingPass 记录待结算技能，快照和回合结算使用该实例，避免口袋传球等自定义技能的目标丢失。
+## Reproducible dice rolls
 
-### 可复现掷骰
+Run `dotnet run -- --seed 12345` to seed the dice before initialization, including the opening tip. Omit the flag for normal randomness. In code, call `DiceManager.Instance.SetSeed(12345)`. Repeating the seed restarts the sequence. `DiceManager.Instance.SetSeed(null)` restores normal randomness. `Roll`, `Roll1D20`, and `Roll2D6` share one stream.
 
-使用 `dotnet run -- --seed 12345` 在比赛初始化（包括跳球）前设置骰子种子。
-不传参数时保持默认随机模式。程序调用可以使用
-`DiceManager.Instance.SetSeed(12345)`；再次设置同一值会从序列起点重放，
-`DiceManager.Instance.SetSeed(null)` 恢复默认随机模式。
-`Roll`、`Roll1D20` 和 `Roll2D6` 共用该随机流。
+A seed alone cannot restore a game. Reproduction requires the same rules, runtime version, initial configuration, and order of rolls. During training, seed once before each game and record the seed and actions. Reseeding each step would restart the stream. Run parallel games in separate processes because the dice manager is a process-wide singleton.
 
-复现需要相同的规则/运行时版本、初始配置及掷骰调用顺序，种子不是比赛存档。
-训练时在每局初始化前设置一次，并记录种子和动作序列；不要每步重新设置。
-骰子仍是进程级单例，并行比赛应使用独立进程。
+## Playing from the console
 
-### 启动
+Enter the number of players per team and a configuration path, or press Enter for the default roster. See `Config/player_debug.json` for an example. The first possession uses a half-court setup. Each subsequent possession offers a half-court offense (16 seconds) or fast break (24 seconds).
 
-运行程序后会提示输入每队球员数量和配置文件路径。
-- 输入配置文件路径加载自定义球员
-- 直接回车使用默认配置
+### Commands
 
-首次球权使用普通进攻落位；之后每次新球权可选择普通进攻（16秒）或快攻（24秒）。
+Indices refer to players on the acting team unless indicated otherwise. Angles are in radians.
 
-### 命令
+| Command | Effect |
+| --- | --- |
+| `move <i> <dist> [r] [angle]` | Move player i. `move 0 5` follows the current heading and requires a speed marker. `move 1 3 0 0` goes 3 units straight right. `move 2 4 0.5 0` starts right and follows an arc of curvature 0.5 for 4 units. |
+| `accelerate <i> <angle>` | Set `speedUpMarker`. Try `accelerate 0 0` to accelerate right. |
+| `changedirection <i> <angle>` | Turn player i. Use `changedirection 0 1.57` to turn upward. |
+| `stop <i>` | Stop a player who has a speed marker, e.g. `stop 0`. |
+| `screen <i> [angle]` | Spend 1 action point to set an off-ball screen on offense. The angle defaults to the current heading. Repeat `screen <i>` to cancel for free. |
+| `steal <i>` | Attempt to strip the ball handler assigned to defender i. |
+| `matchup <i> <j>` | Spend action points to assign defender i to opponent j. |
+| `focus <i> <mark\|boxout> [on\|off]` | Enable, disable, or toggle marking and boxing out independently. Multiple active foci penalize relevant contests. |
+| `pass <j>` | Pass to teammate j, e.g. `pass 1`. |
+| `proceed` | Advance from offense to defense, or resolve the turn and start the next one. |
+| `show <i>` | Inspect position, abilities, stamina, and other details, e.g. `show 0`. |
+| `exit` | Quit. |
 
-- **move <i> <dist> [r] [angle]** - 移动当前回合队伍的球员i
-  - `move 0 5` - 球员0沿当前方向移动5单位（需要有speedUpMarker）
-  - `move 1 3 0 0` - 球员1直线向右移动3单位（r=0, angle=0）
-  - `move 2 4 0.5 0` - 球员2以曲率0.5向右移动4单位（圆弧运动）
+### Reading the court
 
-- **accelerate <i> <angle>** - 球员i加速（设置speedUpMarker）
-  - `accelerate 0 0` - 球员0向右加速
+`0–4` represent Team A (initial offense) and `A–E` represent Team B (initial defense). `>` indicates facing, `|` marks the sidelines and center line, and `-` marks the top and bottom edges.
 
-- **changedirection <i> <angle>** - 球员i变向
-  - `changedirection 0 1.57` - 球员0变向向上
+| Radians | Degrees | Direction |
+| --- | --- | --- |
+| 0 | 0° | Right |
+| π/2 | 90° | Up |
+| π | 180° | Left |
+| 3π/2 | 270° | Down |
 
-- **stop <i>** - 球员i急停，仅在已有加速标记时可用
-  - `stop 0`
+For each contest the console shows each player's name, ability, die roll, modifiers, and the difference between the two totals.
 
-- **screen <i> [angle]** - 进攻方无球球员花费1点行动力设置掩护，`angle` 为弧度，省略时沿用当前朝向。已在掩护状态时，用 `screen <i>` 免费解除。
+## AI snapshots
 
-- **steal <i>** - 防守球员i对其对位的持球人发动切球
-- **matchup <i> <j>** - 防守球员i花费行动力切换为盯防对方球员j
-- **focus <i> <mark|boxout> [on|off]** - 独立开关盯防或卡位重心；不带状态时切换。多个重心可同时开启，但相关拼点会受多重重心惩罚。
+After each console command, the engine writes `game_state.json`, `feasible_skills_A.json`, and `feasible_skills_B.json` as UTF-8 without a BOM, with `schema_version` 2. The encoder ignores the obsolete `.txt` files. Each JSON file replaces its predecessor via a temporary file. Check that all three share a `snapshot_id` and reread the entire set if they differ. Python can read them directly with `json.load()`.
 
-- **pass <j>** - 当前持球队员传球给当前回合队伍的球员j
-  - `pass 1` - 持球队员传球给球员1
+- Global fields include `score` in A/B order, `current_turn_side`, `current_offense_side`, and `shot_clock`.
+- `teams[].players[]` holds full player states. `side` is 0 for A and 1 for B. `index` is the team slot. Empty slots remain `null`.
+- `matchup_target` and `pass_target` reference a player as `{ "side": 0, "index": 1 }` or use `null` for no target. A pass target exists only while a pass awaits resolution.
+- `buffs` lists attached permanent and timed effects. An empty list is `[]`. For example, `[{ "type": "BoardGame.Buffs.PocketPassCatchBuff", "stacks": null, "turns_left": 1 }]` represents a buff with one refresh left. `stacks` is `null` for nonstacking effects and `0` for stackable effects with no stacks yet. `turns_left` counts calls to `RefreshAll` until removal, or is `null` without a timer. Events may remove effects early. The snapshot omits whether conditional effects are active.
+- Imbalance can consume up to the remaining action points. The actual deduction counts toward spending this turn and affects the defense's subsequent allowance. The snapshot omits a separate spending total.
+- `position` uses feet. `direction_rad` and nullable `speed_up_angle_rad` use radians. Values retain precision beyond the display rounding.
+- `defense_foci` is an array of strings. `abilities` holds context-free values. `feasible_skills` and `custom_skills` flag availability for built-in and custom skills. Also check whose turn it is.
 
-- **proceed** - 推进回合（从进攻回合到防守回合，或结算并开始新回合）
+## Legal action templates (schema version 2)
 
-- **show <i>** - 显示球员i的详细信息
-  - `show 0` - 显示球员0的位置、能力值、体力等
+Each side's file contains `side`, `current_turn_side`, `current_offense_side`, `is_current_turn`, and `actions`. The waiting side receives `actions: []` even if individual skills appear available.
 
-- **exit** - 退出程序
+Each template contains `action_id`, `command`, `actor` (`{side,index}`), `skill_id`, and `parameters`. Built-in skills use command names and custom skills use full registered names. `proceed` has a `null` actor. The list includes `proceed` and, on defense, `focus` with Mark or BoxOut and an explicit `enabled` boolean.
 
-### 场地显示
+Parameters follow skill argument order.
 
-```
-图例:
-- 0-4: TeamA 球员（进攻方初始）
-- A-E: TeamB 球员（防守方初始）
-- >: 球员朝向箭头
-- |: 边界和中线
-- -: 上下边界
-```
+- `continuous` gives numeric `min` and `max`, flags `min_inclusive` and `max_inclusive`, `optional`, and a descriptive `note`.
+- `player` lists `{side,index}` references in `targets`.
+- `enum` lists string options in `values`.
+- `boolean` takes an explicit true or false value.
 
-### 角度说明
+Omitted optional arguments use the skill defaults. Movement limits are estimates. Collisions and random interference during execution may change the destination. This interface covers command entry. The interactive console still handles the tip and positioning separately.
 
-- 0 rad (0°) - 向右
-- π/2 rad (90°) - 向上  
-- π rad (180°) - 向左
-- 3π/2 rad (270°) - 向下
+[Training's encoder](../Training/README.md) converts snapshots to NumPy `float32` arrays and `.npz` archives. Use `torch.from_numpy` to create PyTorch tensors.
 
-### 拼点输出
+## Replay viewer
 
-每次进行拼点（Contest）时，控制台会自动输出:
-- 检定过程（球员名 + 能力 + 骰值 + 修正）
-- 拼点结果（双方差值）
-
-## 配置文件示例
-
-参见 `Config/player_debug.json`
-
-
-### AI 状态快照
-
-每次命令后生成 `game_state.json`、`feasible_skills_A.json`、`feasible_skills_B.json`，均为 UTF-8（无 BOM）的 JSON，`schema_version` 为 2。旧 `.txt` 文件不再更新，编码器也不读取它们。三份文件有相同的 `snapshot_id`；每个文件通过临时文件替换写入，跨文件读取必须检查编号一致，否则重新读取。
-
-- 全局字段：`score`（按 A/B 顺序）、`current_turn_side`、`current_offense_side`、`shot_clock`。
-- `teams[].players[]` 保存完整球员状态；`side` 为 0（A）或 1（B），`index` 为队内槽位。空槽位保留为 `null`。
-- `matchup_target` 和 `pass_target` 使用 `{ "side": 0, "index": 1 }` 引用球员，无目标为 `null`。`pass_target` 仅表示正在传球时的待结算目标。
-- `buffs` 是当前挂载的永久/限时 Buff 数组，例如 `[{ "type": "BoardGame.Buffs.PocketPassCatchBuff", "stacks": null, "turns_left": 1 }]`；无 Buff 为 `[]`。`stacks` 为当前层数（无层数机制时为 `null`，有机制但未积累时为 `0`）；`turns_left` 为距离自动移除剩余的 `RefreshAll` 次数（无计时器时为 `null`，仍可能因事件提前移除）。不包含条件效果的激活状态。
-- 失衡实际扣减的行动力计入本回合消耗，并影响随后防守方的行动力；扣减不超过当前剩余行动力。快照不单独导出已消耗行动力。
-- `position` 使用英尺，`direction_rad` 和可空的 `speed_up_angle_rad` 使用弧度，数值不再按显示精度舍入。
-- `defense_foci` 是字符串数组；`abilities` 是原有无上下文能力值；`feasible_skills` 和 `custom_skills` 分别保存内置/自定义技能的可用布尔值，可用性仍须结合当前操作方判断。
-
-Python 可用 `json.load()` 直接读取，不需要正则表达式拆解状态。
-
-
-### 可行行动 JSON（schema_version 2）
-
-`feasible_skills_A.json` / `feasible_skills_B.json` 包含 `side`、`current_turn_side`、`current_offense_side`、`is_current_turn` 和 `actions`。等待方的 `actions` 为 `[]`，不将技能自身可用性误报为可以立刻执行。
-
-每个 action 是模板：`action_id`、`command`、`actor`（`{side,index}`）、`skill_id` 和 `parameters`。内置技能 ID 使用命令名，自定义技能使用完整注册名；`proceed` 的 actor 为 `null`。清单包含 `proceed`，并在防守阶段包含 `focus`（Mark/BoxOut，明确的 enabled 布尔值）。
-
-参数描述为以下类型，数组顺序对应技能参数顺序：
-
-- `continuous`：数值 `min`、`max` 和 `min_inclusive` / `max_inclusive`，以及 `optional`、说明 `note`。
-- `player`：用 `targets` 列出 `{side,index}` 形式的目标。
-- `enum`：`values` 列出字符串选项。
-- `boolean`：明确的布尔值。
-
-可选参数省略时按技能原有默认行为执行。移动距离上界仍为估计值，路径碰撞和随机干扰属于执行结果；此清单不保证动作最终达到预期位置。当前接口覆盖命令操作阶段，跳球和落位仍使用原交互流程。
-
-Training 中的 `encoder.py` 将这些文件转为 NumPy float32 数组与 `.npz`，可直接用 PyTorch `torch.from_numpy`。运行示例与张量布局见 `../Training/README.md`。
-
-
-## 历史回放窗口
-
-原实时场地窗口已替换为历史回放，终端调试不再询问是否打开可视化。
-在 Kernel 目录运行：
+The replay viewer replaces the live court window. The console no longer prompts for visualization. From `Kernel`, open a local recording with
 
 ```powershell
 dotnet run -- replay "../Training/artifacts/runs/replay-demo.jsonl"
 ```
 
-也可以运行 `dotnet run -- replay`，在窗口点击“打开记录”。
-左/右方向键切换上一步/下一步，Home/End 跳到开头/结尾，空格播放或暂停（每步500毫秒）。
-顶部下拉框选择对局，底部进度条跳步。第0步为初始状态，第n步为第n个操作后的状态。
-右侧展示动作、奖励、事件、评分及完整球员状态，橙色圆环表示持球者。
-回放直接读取记录快照，不执行规则或重新掷骰。缺失的移动路径、碰撞体和骰子明细不会被推测。
-示例记录为随机策略的200步对局，比分0:2，因max_steps截断，并非训练后的模型表现。
+Alternatively, run `dotnet run -- replay` and use the button to open a recording. Left and Right step through events. Home and End jump to the endpoints. Space toggles playback at 500 ms per step. Select a game at the top or seek with the bottom slider. Step 0 is the initial state. Step n shows the state after action n.
 
-每次跳步后详情自动回到顶部。新轨迹的 info.terminal_output 保存本步完整内核终端输出，回放在动作下方显示。旧记录无法补回未保存的日志。含日志示例：`../Training/artifacts/runs/replay-demo-with-logs.jsonl`。
+The right panel shows actions, rewards, events, scores, and full player states. An orange ring marks the ball handler. The viewer reads recorded snapshots directly without applying rules or rerolling dice. It cannot reconstruct missing paths, colliders, or roll details. The local demo used a random policy and ended 0–2 after 200 steps at `max_steps`. It does not measure trained performance.
+
+Seeking resets the details panel to the top. New trajectories store the full engine output for each step in `info.terminal_output` and display it below the action. Older recordings cannot recover missing logs. A local example with logs is `../Training/artifacts/runs/replay-demo-with-logs.jsonl`.

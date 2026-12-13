@@ -1,50 +1,47 @@
-# 目录结构
+# Repository layout
 
 ```text
 Board Game/
 ├─ Kernel/
-│  ├─ BoardGame.csproj           游戏项目
-│  ├─ Program.cs                 控制台/训练启动入口
-│  ├─ build.ps1                  dotnet 构建脚本
+│  ├─ BoardGame.csproj           Game project
+│  ├─ Program.cs                 Console and training entry point
+│  ├─ build.ps1                  .NET build script
 │  ├─ src/
-│  │  ├─ Core/                  比赛、球员、状态、骰子、回合与基础接口
-│  │  ├─ Skills/                技能实现
-│  │  ├─ Buffs/                 Buff 与属性效果
-│  │  ├─ Transform/             坐标、向量和碰撞体
-│  │  ├─ Debugging/             命令分派、控制台循环与历史回放窗口
-│  │  ├─ IO/                    角色配置读取和快照序列化
-│  │  └─ TrainingBridge/        JSON 协议、适配器和训练交互
-│  ├─ Config/                   运行所需角色配置，路径不变
-│  ├─ tests/                    独立 BoardGame.Tests.csproj、验证代码
-│  ├─ docs/                     规则书、项目提案、目录说明
+│  │  ├─ Core/                   Games, players, state, dice, turns, interfaces
+│  │  ├─ Skills/                 Skill implementations
+│  │  ├─ Buffs/                  Buffs and attribute effects
+│  │  ├─ Transform/              Coordinates, vectors, colliders
+│  │  ├─ Debugging/              Command dispatch, console loop, replay viewer
+│  │  ├─ IO/                     Roster loading and snapshot serialization
+│  │  └─ TrainingBridge/         JSON protocol, adapters, training interaction
+│  ├─ Config/                    Runtime roster files
+│  ├─ tests/                     BoardGame.Tests.csproj and verification code
+│  ├─ docs/                      Rulebook, layout, local project proposal
 │  ├─ artifacts/
-│  │  ├─ tests/                 新生成的测试快照
-│  │  └─ legacy-validation/     原 .validation-bin 的完整内容
-│  ├─ bin/、obj/                SDK 构建产物
-│  └─ publish/                  已有发布产物
+│  │  ├─ tests/                  Generated test snapshots
+│  │  └─ legacy-validation/      Contents of the former .validation-bin
+│  ├─ bin/, obj/                 SDK build products
+│  └─ publish/                    Previous published build
 └─ Training/
-   ├─ train.py                  对局采集入口
-   ├─ environment.py            内核进程通信
-   ├─ encoder.py、vocabulary.json 状态与动作编码
-   ├─ model.py、policy.py        网络和动作选择
-   ├─ requirements*.txt          依赖
+   ├─ train.py                   Game collection
+   ├─ environment.py             Engine process communication
+   ├─ encoder.py, vocabulary.json  State and action encoding
+   ├─ model.py, policy.py        Network and action selection
+   ├─ requirements*.txt          Dependencies
    ├─ tests/
-   │  ├─ test_*.py              三组回归测试
-   │  ├─ paths.py               测试路径定义
-   │  └─ fixtures/              固定快照输入
-   ├─ examples/                 用户可用的动作/训练配置示例
-   ├─ docs/                     BRIDGE.md、MODEL.md
+   │  ├─ test_*.py               Regression suites
+   │  ├─ paths.py                Shared test paths
+   │  └─ fixtures/               Fixed snapshot inputs
+   ├─ examples/                  Actions and training configuration
+   ├─ docs/                      Bridge, model, learning, and focus guides
    └─ artifacts/
-      ├─ tests/                 测试临时文件
-      ├─ encoder/               编码器生成的数据
-      └─ runs/                  默认轨迹和模型权重输出
+      ├─ tests/                  Temporary test files
+      ├─ encoder/                Encoded data
+      └─ runs/                   Default trajectory and model weight output
 ```
 
-移动 C# 文件不改变命名空间或技能注册名；BoardGame.csproj 位置及游戏 DLL 路径保持不变。
-测试项目引用游戏项目，通过项目引用使用必要的 internal 成员；生产程序集不含测试代码。
-Training 的六个 Python 实现文件保留在项目根目录，原有导入和直接运行入口不变。
+Moving the C# sources preserved namespaces, registered skill names, the project location, and the game DLL path. The test project references the game and can access the required `internal` members. The production assembly excludes test code. Python modules remain at the Training root to preserve imports and direct execution.
 
-固定测试输入放 tests/fixtures，用户示例放 examples，可重新生成的输出放 artifacts；artifacts、bin、obj 均在忽略规则中。
-已有验证文件与模型没有删除，原 Kernel/.validation-bin 整体搬至 artifacts/legacy-validation。
-Config/player_debug.json 和 player_example.json 仍保留原位置，因为它们也可被人工调试和外部配置引用。
-publish 是此前发布的副本，重新发布前不代表最新代码。
+Keep fixed inputs in `tests/fixtures`, examples in `examples`, and reproducible output in `artifacts`. Git ignores `artifacts`, `bin`, and `obj`. Existing validation files and models were retained, including the migration from `Kernel/.validation-bin` to `Kernel/artifacts/legacy-validation`.
+
+`Config/player_debug.json` and `Config/player_example.json` retain their paths for manual debugging and external tools. Rebuild the published copy before relying on `publish` for current behavior.

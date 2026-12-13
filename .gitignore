@@ -24,3 +24,4 @@
 *.tmp
 /Kernel/docs/Student Project Proposal Form.docx
 /Kernel/docs/project-report.*
+!/AGENTS.md
