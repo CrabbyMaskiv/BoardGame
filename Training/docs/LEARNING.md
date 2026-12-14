@@ -28,6 +28,29 @@ At any game ending, including a clock or command limit, the next potential is ze
 
 The default scale is zero. `nonzero_training_reward_transitions` counts nonzero immediate rewards after shaping. `nonzero_reward_transitions`, `reward_a_sum`, and evaluation scores and rewards use the original environment values.
 
+### Hybrid scoring and winning
+
+Use `--hybrid-reward` for timed matches with `gamma=1`. The [hybrid_reward procedure](../rollout.py) pays 0.02 per point scored and deducts 0.02 per point conceded, including free throws and the final basket. A defensive command resolving an opponent's three-pointer receives −0.06 before any outcome bonus. Team A's cumulative reward is the negative of team B's.
+
+Reaching the target at time `t` adds `1 + 2^(-t / half_life)` for the winner and subtracts it for the loser. Clock and command limits keep accumulated point rewards with zero outcome bonus. In the 300-second race to 11 with a 150-second half-life, an 11–10 win at the buzzer yields 1.27 and a 10–0 timeout yields 0.20. A tie yields zero. This ranks every win above every timeout for these rules. A risky play can still have a lower expected return than protecting a lead.
+
+Hybrid runs record the combined objective in `reward_a_sum` and both nonzero reward counters. Evaluation reports the outcome bonus in `terminal_reward` and the full return in `episode_return`. For comparisons across schemes, use wins, losses, truncations, time to win, and net score. Each scheme uses a different return scale.
+
+Run these PowerShell commands from the Training directory. Each run uses the same starting weights, four workers, training seed and eight paired-seat evaluation games. The first reproduces the earlier shaping experiment with projected timeout rewards. The second uses the hybrid objective. To compare shaping alone against the hybrid under identical timeout rules, omit `--timeout-score-pace-reward` from the first command. Each run needs a fresh output directory.
+
+```powershell
+$common = @(
+    '--config', 'examples/race_to_11_5v5_config.json',
+    '--checkpoint', 'artifacts/learning/5v5-random-setup-002-timeout-pace/latest.pt',
+    '--randomize-setup', '--gamma', '1', '--steps', '120000', '--seed', '20263111',
+    '--epsilon-start', '1', '--epsilon-end', '0.7', '--epsilon-decay-steps', '120000',
+    '--checkpoint-every', '20000', '--eval-games', '8', '--env-workers', '4',
+    '--torch-threads', '1', '--terminal-replay-samples', '0'
+)
+python -u learn.py @common --score-shaping 0.02 --timeout-score-pace-reward --output-dir artifacts/learning/5v5-random-setup-007-pbrs
+python -u learn.py @common --hybrid-reward --output-dir artifacts/learning/5v5-random-setup-008-hybrid
+```
+
 ## Net-score baseline rewards and targets
 
 For each accepted and executed command, compute rewards in fixed A/B order.

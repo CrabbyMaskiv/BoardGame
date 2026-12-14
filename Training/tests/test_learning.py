@@ -1,4 +1,6 @@
 import copy
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import random
@@ -16,7 +18,7 @@ from encoder import Encoder
 from learn import main
 from learning import DoubleDQN, ReplayBuffer, TerminalReplay, Transition, td_targets, encode_candidates
 from model import create_model, load_model
-from rollout import match_config, score_shaping
+from rollout import hybrid_reward, match_config, score_shaping
 from tests.paths import FIXTURES, TEST_OUTPUT, TRAINING_ROOT
 
 
@@ -57,6 +59,72 @@ class LearningTests(unittest.TestCase):
         metrics = learner.update([row])
         self.assertAlmostEqual(metrics['target_mean'], .2)
         self.assertEqual(row.reward, .3)
+
+    def test_hybrid_reward_keeps_margin_and_prioritizes_winning(self):
+        self.assertAlmostEqual(hybrid_reward(3, 0, outcome=0), .06)
+        self.assertAlmostEqual(hybrid_reward(-2, 0, outcome=0), -.04)
+        self.assertEqual(hybrid_reward(0, 0, outcome=0), 0)
+        late_win = hybrid_reward(1, .25, outcome=1)
+        self.assertAlmostEqual(late_win, 1.27)
+        self.assertAlmostEqual(hybrid_reward(-1, -.25, outcome=-1), -late_win)
+        self.assertGreater(late_win, hybrid_reward(10, 0, outcome=0))
+        self.assertGreater(hybrid_reward(1, .5, outcome=1), late_win)
+
+    def test_hybrid_rejects_conflicting_options(self):
+        with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:
+            output = Path(directory)/'run'
+            for extra in [['--timeout-score-pace-reward'], ['--score-shaping', '.02'], ['--gamma', '.99']]:
+                with self.subTest(extra=extra), redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit):
+                    main(['--output-dir', str(output), '--hybrid-reward', *extra])
+                self.assertIn('hybrid-reward', errors.getvalue())
+                self.assertFalse(output.exists())
+
+    def test_hybrid_scoring_on_last_command_in_training_and_evaluation(self):
+        with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:
+            root = Path(directory)
+            shooter = root/'shooter.json'
+            shooter.write_text(json.dumps({'Name': 'Shooter', 'Shooting': 100, 'StaminaMax': 50}))
+            config = root/'config.json'
+
+            def choose(model, state, actions, vectors, rng, epsilon):
+                name = next(commands)
+                return next(i for i, action in enumerate(actions) if action['action_id'] == name)
+
+            def opponent(obs, rng):
+                name = next(commands)
+                actor = {'side': obs['decision_side'], 'index': 0} if name == 'shoot' else None
+                return {'action_id': name, 'actor': actor}
+
+            for reason, target, seconds in [('target_score', 1, 1), ('max_game_seconds', 11, 1), ('max_steps', 11, 2)]:
+                with self.subTest(reason=reason):
+                    config.write_text(json.dumps({'rosters': [[str(shooter)], [str(shooter)]], 'target_score': target,
+                                                  'max_game_seconds': seconds, 'max_steps': 3,
+                                                  'win_reward_half_life_seconds': 150}))
+                    output = root/reason
+                    # Two evaluation games before and after the single training game.
+                    commands = iter(('shoot', 'proceed', 'proceed') * 5)
+                    with (redirect_stdout(StringIO()),
+                          patch('rollout.choose_index', side_effect=choose),
+                          patch('learn.random_action', side_effect=opponent),
+                          patch('learn.choose_index', side_effect=choose),
+                          patch('learn.ReplayBuffer.add') as add):
+                        main(['--output-dir', str(output), '--config', str(config), '--seed', '123',
+                              '--steps', '3', '--eval-games', '2', '--hybrid-reward'])
+                    rows = [json.loads(line) for line in (output/'metrics.jsonl').read_text().splitlines()]
+                    episode = next(row for row in rows if row['type'] == 'episode')
+                    self.assertEqual(episode['termination_reason'], reason)
+                    margin = episode['score'][0] - episode['score'][1]
+                    self.assertNotEqual(margin, 0)
+                    bonus = (1 + 2 ** (-1/150)) if target == 1 else 0
+                    self.assertAlmostEqual(episode['reward_a_sum'], .02 * margin + np.sign(margin) * bonus)
+                    # The defensive proceed resolves the opponent's basket.
+                    self.assertAlmostEqual(add.call_args.args[0].training_reward, -.02 * abs(margin) - bonus)
+                    evaluation = json.loads((output/'evaluation_after.json').read_text())
+                    for game in evaluation['games']:
+                        self.assertEqual(game['termination_reason'], reason)
+                        self.assertEqual(game['win'] or game['loss'], target == 1)
+                        self.assertAlmostEqual(game['terminal_reward'], np.sign(game['net_score']) * bonus)
+                        self.assertAlmostEqual(game['episode_return'], .02 * game['net_score'] + game['terminal_reward'])
 
     def test_online_selects_target_evaluates(self):
         class Toy(nn.Module):

@@ -12,6 +12,23 @@ from environment import GameEnvironment
 from learning import Transition, choose_index, encode_candidates
 
 
+HYBRID_POINT_VALUE = 0.02
+HYBRID_WIN_BONUS = 1.0
+
+
+def hybrid_reward(net_points, timed_reward, *, outcome):
+    """Reward net points and add a signed bonus only for a target-score finish.
+
+    Use the same perspective for all inputs. Outcome is +1 for a win, -1
+    for a loss, and zero during play or on truncation. With gamma=1 this
+    also computes the episode return from the final margin and timed payoff.
+    """
+    reward = HYBRID_POINT_VALUE * net_points
+    if outcome:
+        reward += outcome * HYBRID_WIN_BONUS + timed_reward
+    return reward
+
+
 @dataclass
 class Episode:
     number: int
@@ -104,12 +121,17 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
                     next_encoded = encode(next_obs)
                 acting_side = game.observation['state']['current_turn_side']
                 finished = terminated or truncated
-                transition = Transition(state, vectors[index], float(rewards[acting_side]), next_encoded[0],
+                reward_a = rewards[0]
+                if args.hybrid_reward:
+                    outcome_a = (1 if after[0] > after[1] else -1) if terminated else 0
+                    reward_a = hybrid_reward(delta, reward_a, outcome=outcome_a)
+                acting_reward = reward_a if acting_side == 0 else -reward_a
+                transition = Transition(state, vectors[index], float(acting_reward), next_encoded[0],
                     next_encoded[2], acting_side == next_obs['state']['current_turn_side'], terminated, truncated,
                     shaping_reward=score_shaping(before, after, acting_side, finished, args.score_shaping))
                 scored = int(delta != 0)
                 game.score_events += scored
-                game.reward_a += rewards[0]
+                game.reward_a += reward_a
                 game.forced_proceeds += info['forced_proceed']
                 game.actions[candidates[index]['action_id']] += 1
                 report = None
