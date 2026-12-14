@@ -41,6 +41,14 @@ def reset_episode(env, config, seed, number):
     return obs, setup['rosters']
 
 
+def score_shaping(before, after, acting_side, finished, scale):
+    """Potential difference for gamma=1, measured from the pre-action team's perspective."""
+    opponent = 1 - acting_side
+    previous_margin = before[acting_side] - before[opponent]
+    next_margin = 0 if finished else after[acting_side] - after[opponent]
+    return scale * (next_margin - previous_margin)
+
+
 def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng):
     """Step environments concurrently and ingest results in fixed slot order."""
     workers = min(args.env_workers, args.steps)
@@ -95,15 +103,16 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
                 else:
                     next_encoded = encode(next_obs)
                 acting_side = game.observation['state']['current_turn_side']
+                finished = terminated or truncated
                 transition = Transition(state, vectors[index], float(rewards[acting_side]), next_encoded[0],
-                    next_encoded[2], acting_side == next_obs['state']['current_turn_side'], terminated, truncated)
+                    next_encoded[2], acting_side == next_obs['state']['current_turn_side'], terminated, truncated,
+                    shaping_reward=score_shaping(before, after, acting_side, finished, args.score_shaping))
                 scored = int(delta != 0)
                 game.score_events += scored
                 game.reward_a += rewards[0]
                 game.forced_proceeds += info['forced_proceed']
                 game.actions[candidates[index]['action_id']] += 1
                 report = None
-                finished = terminated or truncated
                 if finished or step + workers > args.steps:
                     report = {'type': 'episode', 'episode': game.number, 'seed': args.seed + game.number,
                         'step': step, 'episode_steps': info['step_id'], 'score': after, 'reward_a_sum': game.reward_a,

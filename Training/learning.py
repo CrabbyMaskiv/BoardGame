@@ -22,6 +22,11 @@ class Transition:
     same_side: bool
     terminated: bool
     truncated: bool
+    shaping_reward: float = 0.0
+
+    @property
+    def training_reward(self):
+        return self.reward + self.shaping_reward
 
 
 class ReplayBuffer:
@@ -173,7 +178,7 @@ class DoubleDQN:
         device = next(self.online.parameters()).device
         states = torch.from_numpy(np.stack([t.state for t in batch])).to(device)
         actions = torch.from_numpy(np.stack([t.action for t in batch])).to(device)
-        rewards = torch.tensor([t.reward for t in batch], dtype=torch.float32, device=device)
+        rewards = torch.tensor([t.training_reward for t in batch], dtype=torch.float32, device=device)
         same = torch.tensor([t.same_side for t in batch], dtype=torch.bool, device=device)
         done = torch.tensor([self.is_terminal(t) for t in batch], dtype=torch.bool, device=device)
         targets = td_targets(rewards, self.next_values(batch), same, done, self.gamma).detach()

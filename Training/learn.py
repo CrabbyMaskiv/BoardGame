@@ -106,6 +106,8 @@ def main(argv=None):
                         help='Redraft both teams and randomize half-court positions and matchups by episode seed')
     parser.add_argument('--timeout-score-pace-reward', action='store_true',
                         help='Reward the leader at the game clock limit using projected time to the target score')
+    parser.add_argument('--score-shaping', type=float, default=0.0, metavar='SCALE',
+                        help='Training reward per point of score margin, offset at game end (timed win, gamma=1)')
     args = parser.parse_args(argv)
     for name in ('steps', 'batch_size', 'warmup', 'replay_capacity', 'update_every', 'target_interval',
                  'epsilon_decay_steps', 'continuous_samples', 'checkpoint_every', 'torch_threads', 'env_workers',
@@ -159,6 +161,10 @@ def main(argv=None):
         args.gamma = 1.0 if half_life is not None else 0.99
     if not 0 <= args.gamma <= 1:
         parser.error('Expected 0 <= gamma <= 1')
+    if not math.isfinite(args.score_shaping) or args.score_shaping < 0:
+        parser.error('score-shaping must be finite and nonnegative')
+    if args.score_shaping and (half_life is None or args.gamma != 1):
+        parser.error('score-shaping requires a timed win reward and gamma=1')
     if args.eval_max_steps is None and not timed_match:
         args.eval_max_steps = 400
     torch.set_num_threads(args.torch_threads)
@@ -189,6 +195,8 @@ def main(argv=None):
     }
     if config.get('timeout_score_pace_reward'):
         reward_spec['clock_timeout_with_leader'] = 'sign(score_own - score_opponent) * exp(-a * match_elapsed_seconds * target_score / max(score_own, score_opponent))'
+    if args.score_shaping:
+        reward_spec['training_shaping'] = 'score_shaping * (next_margin - margin) for acting team, next_margin=0 at game end'
     manifest = {'algorithm': 'sampled-candidate zero-sum Double DQN', 'reward': reward_spec,
                 'arguments': {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
                 'environment': config, 'model': checkpoint_metadata(encoder, model), 'torch': str(torch.__version__),
@@ -204,7 +212,7 @@ def main(argv=None):
                         seed=args.seed+1000000, samples=args.continuous_samples)
     (args.output_dir/'evaluation_before.json').write_text(json.dumps(baseline, indent=2), encoding='utf-8')
     print(f'Initial evaluation: {baseline}', flush=True)
-    step, episodes, score_events, reward_events = 0, 0, 0, 0
+    step, episodes, score_events, reward_events, training_reward_events = 0, 0, 0, 0, 0
     latest_update, status = None, 'running'
     try:
         transitions = collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng)
@@ -215,6 +223,7 @@ def main(argv=None):
                     terminal_replay.observe(episode, transition, episode_ended=report is not None)
                 score_events += scored
                 reward_events += int(transition.reward != 0)
+                training_reward_events += int(transition.training_reward != 0)
                 if len(replay) >= max(args.warmup, args.batch_size) and step % args.update_every == 0:
                     batch = (terminal_replay.sample(replay, args.batch_size, replay_rng) if terminal_replay is not None
                              else replay.sample(args.batch_size, replay_rng))
@@ -223,6 +232,7 @@ def main(argv=None):
                 if step % 250 == 0:
                     row = {'type':'progress', 'step':step, 'episode':episode, 'epsilon':epsilon,
                            'replay_size':len(replay), 'score_events':score_events, 'nonzero_reward_transitions':reward_events,
+                           'nonzero_training_reward_transitions':training_reward_events,
                            'elapsed_seconds':time.monotonic()-started, 'last_update':latest_update}
                     if terminal_replay is not None:
                         row['terminal_replay'] = terminal_replay.metrics()
@@ -244,6 +254,7 @@ def main(argv=None):
         save_checkpoint(args.output_dir/'latest.pt', learner, encoder, step, manifest)
         summary = {'status':status, 'steps':step, 'updates':learner.updates, 'episodes':episodes,
                    'nonzero_reward_transitions':reward_events, 'score_events':score_events,
+                   'nonzero_training_reward_transitions':training_reward_events,
                    'elapsed_seconds':time.monotonic()-started,
                    'last_update':latest_update}
         if terminal_replay is not None:

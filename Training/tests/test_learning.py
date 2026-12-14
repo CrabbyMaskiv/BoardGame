@@ -16,7 +16,7 @@ from encoder import Encoder
 from learn import main
 from learning import DoubleDQN, ReplayBuffer, TerminalReplay, Transition, td_targets, encode_candidates
 from model import create_model, load_model
-from rollout import match_config
+from rollout import match_config, score_shaping
 from tests.paths import FIXTURES, TEST_OUTPUT, TRAINING_ROOT
 
 
@@ -31,6 +31,32 @@ class LearningTests(unittest.TestCase):
                             torch.tensor([False, False, True, False]), .5)
         # Last item represents a truncation, which retains the future value.
         torch.testing.assert_close(result, torch.tensor([4., -5., 1., 2.]))
+
+    def test_score_shaping_cancels_across_turn_changes_and_game_endings(self):
+        # Team B resolves an A basket, then team A resolves a B basket.
+        first = score_shaping([0, 0], [3, 0], 1, False, .02)
+        second = score_shaping([3, 0], [3, 2], 0, False, .02)
+        self.assertAlmostEqual(first, -.06)
+        self.assertAlmostEqual(second, -.04)
+        self.assertEqual(score_shaping([3, 2], [3, 2], 1, False, .02), 0)
+        for final, payoff in [([11, 2], .4), ([3, 2], .01), ([3, 2], 0), ([3, 3], 0)]:
+            with self.subTest(final=final, payoff=payoff):
+                # Express all three rewards from A's perspective.
+                last = -payoff + score_shaping([3, 2], final, 1, True, .02)
+                self.assertAlmostEqual(-first + second - last, payoff)
+
+    def test_score_shaping_reaches_td_loss_and_preserves_raw_reward(self):
+        model = create_model(1)
+        with torch.no_grad():
+            for param in model.parameters():
+                param.zero_()
+        learner = DoubleDQN(model, gamma=1, terminal_on_truncation=True)
+        row = Transition(np.zeros(2784, np.float32), np.zeros(104, np.float32), .3,
+                         np.zeros(2784, np.float32), np.empty((0, 104), np.float32),
+                         False, False, True, shaping_reward=-.1)
+        metrics = learner.update([row])
+        self.assertAlmostEqual(metrics['target_mean'], .2)
+        self.assertEqual(row.reward, .3)
 
     def test_online_selects_target_evaluates(self):
         class Toy(nn.Module):

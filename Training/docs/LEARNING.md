@@ -20,6 +20,14 @@ The default model adds elapsed time, remaining time, remaining commands, and rem
 
 `learn.py --randomize-setup` uses the game seed to pool both rosters and redistribute players without replacement while preserving team sizes. Supply distinct player configurations across both teams. At tip-off and subsequent normal setups, randomize the initial handler near midcourt, perturb offensive positions, assign random matchups, and position defenders near their assignments. Fast breaks preserve positions and the handler while reshuffling matchups. Dice, team allocation, and positioning use independent random streams. Paired held-out games use the same seed and rosters with A/B swapped. Before and after evaluations share held-out conditions. Logs and evaluation files record the actual rosters. Run `dotnet build` in Kernel first.
 
+### Optional score shaping
+
+For timed games with a win reward and `gamma=1`, `learn.py --score-shaping 0.02` adds `0.02 * (next_margin - margin)` to the immediate reward used by Double DQN. Both margins use the team acting before the command. For example, when a defensive `proceed` resolves a two-point basket for the offense, the defending team gets −0.04 on that step if play continues.
+
+At any game ending, including a clock or command limit, the next potential is zero. The final adjustment therefore subtracts the potential of the pre-command score. From either team's fixed perspective, adjustments sum to zero over a game starting at 0–0. A training budget cutoff midgame keeps the next potential and the continuation estimate.
+
+The default scale is zero. `nonzero_training_reward_transitions` counts nonzero immediate rewards after shaping. `nonzero_reward_transitions`, `reward_a_sum`, and evaluation scores and rewards use the original environment values.
+
 ## Net-score baseline rewards and targets
 
 For each accepted and executed command, compute rewards in fixed A/B order.
