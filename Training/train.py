@@ -4,22 +4,25 @@ import json
 from pathlib import Path
 import random
 
+from action_sampling import playable_templates, sample_continuous
 from environment import GameEnvironment
 from focus_plan import candidate_plans
 
 
 def choose_action(observation, rng):
-    templates = observation['feasible'][observation['decision_side']]['actions']
+    templates = list(playable_templates(observation))
     # Advance regularly even if focus toggles or other free operations remain available.
-    template = next(t for t in templates if t['action_id'] == 'proceed') if rng.random() < 0.3 else rng.choice(templates)
+    if rng.random() < 0.3:
+        template, spin_arc = next(pair for pair in templates if pair[0]['action_id'] == 'proceed')
+    else:
+        template, spin_arc = rng.choice(templates)
     params = {}
     for spec in template['parameters']:
         name, kind = spec['name'], spec['kind']
         if kind == 'focus_plan':
             params[name] = rng.choice(candidate_plans(observation['state'], spec, rng))
         elif kind == 'continuous':
-            # Stay away from open boundaries and float32 rounding at endpoints.
-            params[name] = spec['min'] + (spec['max'] - spec['min']) * rng.uniform(0.1, 0.9)
+            params[name] = sample_continuous(spec, rng, spin_arc)
         elif kind == 'player':
             params[name] = rng.choice(spec['targets'])
         elif kind == 'enum':

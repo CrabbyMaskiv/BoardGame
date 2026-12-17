@@ -10,7 +10,7 @@ Run `python -m unittest discover -s tests -v` from this directory. See the [repo
 `model.py` defines `QNetwork`. `policy.py` generates candidates and picks the highest score. `train.py` keeps weights fixed. `learning.py` and `learn.py` implement the loss, optimizer, and parameter updates.
 See the [model guide](docs/MODEL.md) for architecture and sizing and the [bridge guide](docs/BRIDGE.md) for setup and protocol details.
 
-By default, `learn.py` trains a policy to reach 11 points first within 300 game seconds. Win and loss rewards decay with elapsed time. See [learning design](docs/LEARNING.md) for both reward schemes and commands.
+By default, `learn.py` trains a policy to reach 11 points first within 300 game seconds. See [5v5 Double DQN training](docs/LEARNING.md) for the hybrid reward, training command, and evaluation metrics.
 
 ```powershell
 # Run dotnet build in Kernel first. Run this in Training with a new output directory.

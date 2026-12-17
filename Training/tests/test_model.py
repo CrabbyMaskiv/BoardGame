@@ -1,4 +1,5 @@
 import copy
+import math
 from pathlib import Path
 import random
 import tempfile
@@ -7,11 +8,12 @@ import unittest
 import torch
 from torch import nn
 
-from encoder import Encoder
+from encoder import Encoder, encode_observation_state, observation_options
 from environment import GameEnvironment
 from model import QNetwork, create_model, load_model, save_model
 from policy import NeuralPolicy, candidate_actions
 from tests.paths import FIXTURES, TEST_OUTPUT
+from train import choose_action as random_action
 
 
 class ModelTests(unittest.TestCase):
@@ -62,6 +64,49 @@ class ModelTests(unittest.TestCase):
                 options = spec.get('targets', spec.get('values', [False, True] if spec['kind'] == 'boolean' else []))
                 for option in options:
                     self.assertTrue(any(a['parameters'].get(spec['name']) == option for a in matching))
+
+    def test_spin_candidates_land_within_five_feet_for_both_policies(self):
+        rng = random.Random(34)
+        for side, basket in enumerate((40.75, -40.75)):
+            pos = {}
+            spin = {'action_id': 'BoardGame.SpinMoveShotSkill', 'actor': {'side': side, 'index': 0},
+                    'parameters': [{'kind': 'continuous', 'name': 'angle', 'optional': False}]}
+            proceed = {'action_id': 'proceed', 'actor': None, 'parameters': []}
+            obs = {'decision_side': side, 'feasible': [{'side': side, 'actions': [spin, proceed]}],
+                   'state': {'teams': [{'side': side, 'players': [{'position': pos}]}]}}
+            for distance in (0, 1, 8, 9.999, 10, 10.001, 45):
+                pos.update(x=basket + (1 if side else -1) * distance, y=0)
+                for actions in (candidate_actions(obs, rng, 100), [random_action(obs, rng) for _ in range(100)]):
+                    angles = [a['parameters']['angle'] for a in actions if a['action_id'] == spin['action_id']]
+                    self.assertEqual(bool(angles), distance <= 10)
+                    if distance == 10:
+                        self.assertEqual(len(set(angles)), 1)
+                    for angle in angles:
+                        self.assertTrue(0 <= angle < math.tau)
+                        self.assertLessEqual(math.hypot(pos['x'] + 5 * math.cos(angle) - basket,
+                                                       pos['y'] + 5 * math.sin(angle)), 5 + 1e-10)
+
+    def test_full_turn_sampling_for_candidates_and_random_opponent(self):
+        template = next(t for t in self.obs['feasible'][self.obs['decision_side']]['actions']
+                        if t['action_id'] == 'move' and any(p['name'] == 'angle' for p in t['parameters']))
+        obs = copy.deepcopy(self.obs)
+        obs['feasible'][obs['decision_side']]['actions'] = [template]
+
+        rng = random.Random(1)
+        for draw in (0., .01, .5, .99, math.nextafter(1., 0.)):
+            rng.random = lambda: draw
+            candidate, = candidate_actions(obs, rng, continuous_samples=1)
+            # Skip the random policy's proceed branch, then use the same three move draws.
+            rng.random = iter([.5, draw, draw, draw]).__next__
+            self.assertEqual(random_action(obs, rng), candidate)
+            params = candidate['parameters']
+            self.assertEqual(params['angle'], math.tau * draw)
+            self.assertLess(params['angle'], math.tau)
+            for spec in template['parameters']:
+                if spec['name'] in ('dist', 'r'):
+                    fraction = (params[spec['name']] - spec['min']) / (spec['max'] - spec['min'])
+                    self.assertAlmostEqual(fraction, .1 + .8 * draw)
+            self.encoder.encode_action(obs['state'], obs['feasible'], candidate, uses_basket_relative=True)
 
     def test_policy_uses_network_scores_without_updating_weights(self):
         proceed_index = self.encoder.action_ids.index('proceed')
@@ -123,6 +168,65 @@ class ModelTests(unittest.TestCase):
             path = Path(directory) / 'timed_budget.pt'
             save_model(path, restored, self.encoder)
             self.assertTrue(load_model(path, self.encoder).uses_phase_budget)
+
+    def test_shot_clock_urgency_preserves_checkpoint_and_action_alignment(self):
+        with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:
+            path = Path(directory) / 'original.pt'
+            original = create_model(5, uses_match_clock=True, uses_phase_budget=True)
+            save_model(path, original, self.encoder)
+            upgraded = load_model(path, self.encoder, add_shot_clock_urgency=True)
+            self.assertEqual(upgraded.STATE_DIM, original.STATE_DIM + 1)
+            split = original.STATE_DIM
+            weights = upgraded.layers[0].weight
+            self.assertTrue(torch.equal(weights[:, :split], original.layers[0].weight[:, :split]))
+            self.assertTrue(torch.equal(weights[:, split+1:], original.layers[0].weight[:, split:]))
+            self.assertEqual(weights[:, split].count_nonzero(), 0)
+            self.obs.update(match_clock={'elapsed_seconds': 20, 'limit_seconds': 300, 'steps_remaining': 5800},
+                            phase_actions_remaining=3)
+            for seconds in (24, 16, 2, 1, 0):
+                self.obs['state']['shot_clock'] = seconds
+                features = encode_observation_state(self.obs, self.encoder, **observation_options(upgraded))
+                self.assertAlmostEqual(features[3], seconds / 24)
+                self.assertAlmostEqual(features[-1], 1 / (seconds + 1))
+                old = NeuralPolicy(original, encoder=self.encoder).choose_action(self.obs, random.Random(5))
+                new = NeuralPolicy(upgraded, encoder=self.encoder).choose_action(self.obs, random.Random(5))
+                self.assertEqual(old[0], new[0])
+                self.assertAlmostEqual(old[1]['q_score'], new[1]['q_score'], places=6)
+            with torch.no_grad():
+                weights[:, split].fill_(.25)
+            saved = Path(directory) / 'upgraded.pt'
+            save_model(saved, upgraded, self.encoder)
+            for flag in (False, True):
+                loaded = load_model(saved, self.encoder, add_shot_clock_urgency=flag)
+                self.assertTrue(loaded.uses_shot_clock_urgency)
+                self.assertTrue(torch.equal(loaded.layers[0].weight, weights))
+
+    def test_basket_relative_upgrade_preserves_state_and_action_weights(self):
+        with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:
+            path = Path(directory)/'old.pt'
+            original = create_model(8, uses_match_clock=True, uses_phase_budget=True, uses_shot_clock_urgency=True)
+            save_model(path, original, self.encoder)
+            model = load_model(path, self.encoder, add_basket_relative=True)
+            self.assertEqual((model.STATE_DIM, model.ACTION_DIM), (2799, 106))
+            weights = model.layers[0].weight
+            old = torch.cat((weights[:, :2789], weights[:, 2799:-2]), dim=1)
+            self.assertTrue(torch.equal(old, original.layers[0].weight))
+            self.assertEqual(weights[:, 2789:2799].count_nonzero(), 0)
+            self.assertEqual(weights[:, -2:].count_nonzero(), 0)
+            self.obs.update(match_clock={'elapsed_seconds': 20, 'limit_seconds': 300, 'steps_remaining': 5800},
+                            phase_actions_remaining=3)
+            a, x = NeuralPolicy(original, encoder=self.encoder).choose_action(self.obs, random.Random(7))
+            b, y = NeuralPolicy(model, encoder=self.encoder).choose_action(self.obs, random.Random(7))
+            self.assertEqual(a, b)
+            self.assertAlmostEqual(x['q_score'], y['q_score'], places=6)
+            with torch.no_grad():
+                weights[:, -2:].fill_(.5)
+            saved = Path(directory)/'new.pt'
+            save_model(saved, model, self.encoder)
+            for flag in (False, True):
+                loaded = load_model(saved, self.encoder, add_basket_relative=flag)
+                self.assertTrue(loaded.uses_basket_relative)
+                self.assertTrue(torch.equal(loaded.layers[0].weight, weights))
 
     def test_neural_policy_runs_real_episode(self):
         policy = NeuralPolicy(create_model(2))

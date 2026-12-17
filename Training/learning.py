@@ -1,4 +1,6 @@
 """Zero-sum, acting-side Double DQN over sampled continuous-action candidates."""
+from __future__ import annotations
+
 from collections import deque
 from dataclasses import dataclass
 import copy
@@ -10,6 +12,7 @@ from torch import nn
 
 from encoder import encode_observation_state
 from policy import candidate_actions
+from model import candidate_scores
 
 
 @dataclass
@@ -23,10 +26,51 @@ class Transition:
     terminated: bool
     truncated: bool
     shaping_reward: float = 0.0
+    steps: int = 1
+    one_step: Transition | None = None
 
     @property
     def training_reward(self):
         return self.reward + self.shaping_reward
+
+
+class MultiStepReturns:
+    """Build overlapping returns in the first actor's perspective, separately for each match."""
+    def __init__(self, n_step, gamma, *, keep_one_step=False):
+        if n_step < 1 or not 0 <= gamma <= 1:
+            raise ValueError('Invalid return horizon or discount')
+        self.n_step, self.gamma = n_step, gamma
+        self.keep_one_step = keep_one_step
+        self.pending = {}
+
+    def observe(self, episode, transition, *, episode_ended):
+        if self.n_step == 1:
+            return [transition]
+        if episode not in self.pending:
+            self.pending[episode] = deque()
+        window = self.pending[episode]
+        window.append(transition)
+        if len(window) < self.n_step and not episode_ended:
+            return []
+        # At a match boundary emit every shorter suffix, including at a training budget cutoff.
+        last = window[-1]
+        reward = shaping = 0.0
+        same_side = True
+        rows = []
+        for steps, first in enumerate(reversed(window), 1):
+            discount = self.gamma if first.same_side else -self.gamma
+            reward = first.reward + discount * reward
+            shaping = first.shaping_reward + discount * shaping
+            same_side = first.same_side == same_side
+            if episode_ended or steps == self.n_step:
+                rows.append(Transition(first.state, first.action, reward, last.next_state, last.next_actions,
+                                       same_side, last.terminated, last.truncated, shaping, steps,
+                                       first if self.keep_one_step and steps > 1 else None))
+        if episode_ended:
+            del self.pending[episode]
+        else:
+            window.popleft()
+        return rows[::-1]
 
 
 class ReplayBuffer:
@@ -54,18 +98,45 @@ class ReplayBuffer:
         return len(self.items)
 
 
-class TerminalReplay:
-    """Retain recent steps from true terminals, with an independent window per match."""
-    def __init__(self, *, window, capacity, samples_per_batch):
-        if not 1 <= window <= capacity or samples_per_batch < 1:
-            raise ValueError('Invalid terminal replay window, capacity, or sample count')
+class EventReplay:
+    """Share the original replay rows and track samples drawn from this archive."""
+    def __init__(self, *, window, capacity, samples_per_batch, events_per_slot=0):
+        if not 1 <= window <= capacity or samples_per_batch < 1 or events_per_slot < 0:
+            raise ValueError('Invalid replay window, capacity, or sample count')
+        self.events_per_slot = events_per_slot
+        self.events = 0
         self.window = window
         self.samples_per_batch = samples_per_batch
         self.archive = ReplayBuffer(capacity)
         self.pending = {}
-        self.archived_episodes = 0
         self.samples_drawn = 0
         self.nonzero_samples_drawn = 0
+
+    @property
+    def quota(self):
+        if not self.events_per_slot:
+            return self.samples_per_batch
+        return min(self.samples_per_batch, self.events // self.events_per_slot)
+
+    def draw(self, rng, *, excluding=()):
+        count = min(self.quota, len(self.archive))
+        if not count:
+            return []
+        rows = self.archive.sample(count, rng, excluding=excluding)
+        self.samples_drawn += len(rows)
+        self.nonzero_samples_drawn += sum(row.reward != 0 for row in rows)
+        return rows
+
+    def metrics(self):
+        return {'size': len(self.archive), 'quota': self.quota, 'samples_drawn': self.samples_drawn,
+                'nonzero_samples_drawn': self.nonzero_samples_drawn}
+
+
+class TerminalReplay(EventReplay):
+    """Retain recent steps from true terminals, with an independent window per match."""
+    @property
+    def archived_episodes(self):
+        return self.events
 
     def observe(self, episode, transition, *, episode_ended):
         if episode not in self.pending:
@@ -76,20 +147,68 @@ class TerminalReplay:
             if transition.terminated and not transition.truncated:
                 for row in tail:
                     self.archive.add(row)
-                self.archived_episodes += 1
+                self.events += 1
             del self.pending[episode]
 
+    def metrics(self):
+        return {**super().metrics(), 'archived_episodes': self.archived_episodes}
+
     def sample(self, recent, count, rng):
-        terminal_count = min(self.samples_per_batch, len(self.archive))
-        terminal = self.archive.sample(terminal_count, rng)
-        regular = recent.sample(count - terminal_count, rng, excluding=terminal)
-        self.samples_drawn += terminal_count
-        self.nonzero_samples_drawn += sum(row.reward != 0 for row in terminal)
-        return regular + terminal
+        return sample_batch(recent, count, rng, terminal=self)
+
+
+@dataclass
+class _ScoringStep:
+    row: Transition | None = None
+    selected: bool = False
+
+
+class ScoringReplay(EventReplay):
+    """Join each scoring window to TD rows by command order within one match."""
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.rows_added = 0
+
+    @property
+    def score_events(self):
+        return self.events
+
+    def observe(self, episode, rows, *, scored, episode_ended):
+        # Each raw command eventually produces one TD row, possibly after the score.
+        if episode not in self.pending:
+            self.pending[episode] = (deque(maxlen=self.window), deque())
+        recent, waiting = self.pending[episode]
+        step = _ScoringStep()
+        recent.append(step)
+        waiting.append(step)
+        if scored:
+            self.events += 1
+            for item in recent:
+                item.selected = True
+                if item.row is not None:
+                    self.archive.add(item.row)
+                    self.rows_added += 1
+            recent.clear()  # Overlapping scores must never archive the same command twice.
+        for row in rows:
+            item = waiting.popleft()
+            if item.selected:
+                self.archive.add(row)
+                self.rows_added += 1
+            else:
+                item.row = row
+        if episode_ended:
+            del self.pending[episode]
 
     def metrics(self):
-        return {'size': len(self.archive), 'archived_episodes': self.archived_episodes,
-                'samples_drawn': self.samples_drawn, 'nonzero_samples_drawn': self.nonzero_samples_drawn}
+        return {**super().metrics(), 'score_events': self.score_events, 'rows_added': self.rows_added}
+
+
+def sample_batch(recent, count, rng, *, terminal=None, scoring=None):
+    """Reserve terminal rows first and fill any unclaimed slots from ordinary replay."""
+    endings = terminal.draw(rng) if terminal is not None else []
+    scores = scoring.draw(rng, excluding=endings) if scoring is not None else []
+    reserved = scores + endings
+    return recent.sample(count - len(reserved), rng, excluding=reserved) + reserved
 
 
 def td_targets(rewards, next_values, same_side, done, gamma):
@@ -97,7 +216,8 @@ def td_targets(rewards, next_values, same_side, done, gamma):
     return rewards + gamma * (~done).float() * sign * next_values
 
 
-def encode_candidates(observation, encoder, rng, samples, *, uses_match_clock=False, uses_phase_budget=False):
+def encode_candidates(observation, encoder, rng, samples, *, uses_match_clock=False, uses_phase_budget=False,
+                      uses_shot_clock_urgency=False, uses_basket_relative=False):
     # At a time-limit cutoff decision_side is null, but final state/templates are retained.
     view = dict(observation, decision_side=observation['state']['current_turn_side'])
     state, feasible = view['state'], view['feasible']
@@ -113,30 +233,63 @@ def encode_candidates(observation, encoder, rng, samples, *, uses_match_clock=Fa
                 continue
         filtered.append(action)
     vector = encode_observation_state(view, encoder, uses_match_clock=uses_match_clock,
-                                      uses_phase_budget=uses_phase_budget)
-    actions = np.stack([encoder.encode_action(state, feasible, action) for action in filtered])
+                                      uses_phase_budget=uses_phase_budget,
+                                      uses_shot_clock_urgency=uses_shot_clock_urgency,
+                                      uses_basket_relative=uses_basket_relative)
+    actions = np.stack([encoder.encode_action(state, feasible, action, uses_basket_relative=uses_basket_relative)
+                        for action in filtered])
     return vector, filtered, actions
 
 
-def choose_index(model, state, candidates, vectors, rng, epsilon):
+def exploration_index(candidates, rng, epsilon):
     if rng.random() < epsilon:
         # Random exploration deliberately advances phases often enough to obtain outcomes.
         if rng.random() < 0.3:
             return rng.choice([i for i, a in enumerate(candidates) if a['action_id'] == 'proceed'])
         return rng.randrange(len(candidates))
+    return None
+
+
+def choose_index(model, state, candidates, vectors, rng, epsilon):
+    index = exploration_index(candidates, rng, epsilon)
+    if index is not None:
+        return index
     device = next(model.parameters()).device
     with torch.no_grad():
         actions = torch.from_numpy(vectors).to(device)
-        states = torch.from_numpy(state).to(device).unsqueeze(0).expand(len(vectors), -1)
-        values = model(states, actions)
+        states = torch.from_numpy(state).to(device).unsqueeze(0)
+        values = candidate_scores(model, states, actions, [len(vectors)])
         if not torch.isfinite(values).all():
             raise ValueError('Non-finite action scores')
         return int(values.argmax().item())
 
 
+@torch.no_grad()
+def choose_indices(model, observations, rng, epsilons):
+    """Draw exploration in slot order, then batch the remaining greedy decisions."""
+    indices = [exploration_index(candidates, rng, epsilon)
+               for (_, candidates, _), epsilon in zip(observations, epsilons, strict=True)]
+    greedy = [i for i, index in enumerate(indices) if index is None]
+    if greedy:
+        device = next(model.parameters()).device
+        states = torch.from_numpy(np.stack([observations[i][0] for i in greedy])).to(device)
+        groups = [observations[i][2] for i in greedy]
+        actions = torch.from_numpy(np.concatenate(groups)).to(device)
+        lengths = [len(group) for group in groups]
+        scores = candidate_scores(model, states, actions, lengths)
+        if not torch.isfinite(scores).all():
+            raise ValueError('Non-finite action scores')
+        for i, values in zip(greedy, scores.split(lengths)):
+            indices[i] = int(values.argmax())
+    return indices
+
+
 class DoubleDQN:
     def __init__(self, model, *, gamma=0.99, learning_rate=1e-4, target_interval=250, gradient_clip=10,
-                 terminal_on_truncation=False):
+                 terminal_on_truncation=False, one_step_weight=0.0):
+        if not 0 <= one_step_weight <= 1:
+            raise ValueError('One-step weight must be in [0, 1]')
+        self.one_step_weight = one_step_weight
         if not 0 <= gamma <= 1 or learning_rate <= 0 or target_interval < 1 or gradient_clip <= 0:
             raise ValueError('Invalid learner hyperparameters')
         self.online = model.train()
@@ -162,11 +315,8 @@ class DoubleDQN:
             raise ValueError('Non-terminal transition has no bootstrap candidates')
         states = torch.from_numpy(np.stack([batch[i].next_state for i in live])).to(device)
         actions = torch.from_numpy(np.concatenate([batch[i].next_actions for i in live])).to(device)
-        expanded = states.repeat_interleave(torch.tensor(lengths, device=device), dim=0)
         with torch.no_grad():
-            # Bound temporary activation memory when many discrete targets are legal.
-            scores = torch.cat([self.online(expanded[j:j+512], actions[j:j+512])
-                                for j in range(0, len(actions), 512)])
+            scores = candidate_scores(self.online, states, actions, lengths)
             best, offset = [], 0
             for length in lengths:
                 best.append(offset + int(scores[offset:offset+length].argmax()))
@@ -174,16 +324,37 @@ class DoubleDQN:
             values[live] = self.target(states, actions[best])
         return values
 
+    def targets(self, batch):
+        device = next(self.online.parameters()).device
+        rewards = torch.tensor([t.training_reward for t in batch], dtype=torch.float32, device=device)
+        same = torch.tensor([t.same_side for t in batch], dtype=torch.bool, device=device)
+        done = torch.tensor([self.is_terminal(t) for t in batch], dtype=torch.bool, device=device)
+        discounts = torch.tensor([self.gamma ** t.steps for t in batch], dtype=torch.float32, device=device)
+        return td_targets(rewards, self.next_values(batch), same, done, discounts).detach()
+
     def update(self, batch):
         device = next(self.online.parameters()).device
         states = torch.from_numpy(np.stack([t.state for t in batch])).to(device)
         actions = torch.from_numpy(np.stack([t.action for t in batch])).to(device)
-        rewards = torch.tensor([t.training_reward for t in batch], dtype=torch.float32, device=device)
-        same = torch.tensor([t.same_side for t in batch], dtype=torch.bool, device=device)
-        done = torch.tensor([self.is_terminal(t) for t in batch], dtype=torch.bool, device=device)
-        targets = td_targets(rewards, self.next_values(batch), same, done, self.gamma).detach()
         predicted = self.online(states, actions)
-        loss = nn.functional.smooth_l1_loss(predicted, targets)
+        weight = self.one_step_weight
+        metrics = {}
+        if weight < 1:
+            targets = self.targets(batch)
+            loss = nn.functional.smooth_l1_loss(predicted, targets)
+            metrics['n_step_loss'] = float(loss.detach())
+        if weight:
+            if any(t.steps > 1 and t.one_step is None for t in batch):
+                raise ValueError('Mixed TD requires the original one-step transitions')
+            short_targets = self.targets([t.one_step or t for t in batch])
+            short_loss = nn.functional.smooth_l1_loss(predicted, short_targets)
+            metrics['one_step_loss'] = float(short_loss.detach())
+            if weight == 1:
+                targets, loss = short_targets, short_loss
+            else:
+                # Combine losses, not targets. The blended target is only for diagnostics.
+                loss = (1 - weight) * loss + weight * short_loss
+                targets = torch.lerp(targets, short_targets, weight)
         if not torch.isfinite(loss):
             raise ValueError('Non-finite TD loss')
         self.optimizer.zero_grad(set_to_none=True)
@@ -193,6 +364,6 @@ class DoubleDQN:
         self.updates += 1
         if self.updates % self.target_interval == 0:
             self.target.load_state_dict(self.online.state_dict())
-        return {'loss': float(loss.detach()), 'q_mean': float(predicted.detach().mean()),
+        return {**metrics, 'loss': float(loss.detach()), 'q_mean': float(predicted.detach().mean()),
                 'target_mean': float(targets.mean()), 'td_abs_mean': float((targets-predicted.detach()).abs().mean()),
                 'gradient_norm_before_clip': float(norm), 'updates': self.updates}

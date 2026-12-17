@@ -119,7 +119,7 @@ public static class SnapshotWriter
     }
 
     /// <summary>纯序列化入口；引用使用队伍和槽位，不递归序列化 Player 对象。</summary>
-    public static string SerializeState(MatchManager m, string? snapshotId = null)
+    public static string SerializeState(MatchManager m, string? snapshotId = null, bool includeShotEstimates = true)
     {
         var references = new Dictionary<Player, object>();
         for (int side = 0; side < m.Players.Length; side++)
@@ -144,6 +144,7 @@ public static class SnapshotWriter
                 max_mobility = player.maxMobility,
                 has_moved_this_turn = player.hasMovedThisTurn,
                 is_shooting = player.isShooting,
+                shot_estimate = includeShotEstimates && player.isShooting ? ShotEstimate.Calculate(player) : null,
                 is_blocking = player.isBlocking,
                 is_passing = player.isPassing,
                 is_screening = player.Screen.isActive,
@@ -191,7 +192,10 @@ public static class SnapshotWriter
                 players = players.Select((player, index) => PlayerSnapshot(player, side, index)).ToArray()
             }).ToArray()
         };
-        return JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true });
+        return JsonSerializer.Serialize(snapshot, new JsonSerializerOptions
+        {
+            WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
+        });
     }
 
 }

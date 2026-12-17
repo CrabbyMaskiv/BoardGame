@@ -245,6 +245,27 @@ public static class Verify
         threeShooter.transform = new Transform(40.75f - 23f, 0f, 0f);
         Check("三分线投篮难度(17)", mm.GetShotDifficulty(threeShooter), 17);
 
+        Check("Equal vertical contest rerolls ties", ShotEstimate.BlockChance(0), 0.5);
+        Check("Unreachable block", ShotEstimate.BlockChance(-10), 0.0);
+        Check("Unavoidable block", ShotEstimate.BlockChance(10), 1.0);
+        Check("Three point boundary", ShotEstimate.Calculate(threeShooter).PointValue, 2);
+        Check("Behind board", ShotEstimate.Calculate(behindShooter).FieldGoalProbability, 0.0);
+        var marker = new Player("Marker", 0, 0, 0, 0, 0, 0, 50);
+        marker.SetSide(1);
+        marker.transform = new Transform(26f, 0f, 0f);
+        marker.matchup = midRangeShooter;
+        mm.Players[1][0] = marker;
+        dice.SetSeed(177);
+        Check("Passive contest penalty", ShotEstimate.Calculate(midRangeShooter).FieldGoalProbability, 0.5);
+        marker.SetBlocking(true);
+        Check("Active contest", ShotEstimate.Calculate(midRangeShooter).ExpectedPoints, 0.5);
+        midRangeShooter.shooting.AddModifier(rhythm);
+        Check("Shot roll modifier", ShotEstimate.Calculate(midRangeShooter).FieldGoalProbability, 0.275);
+        Check("Estimator preserves dice", dice.Roll1D20(), new Random(177).Next(1, 21));
+        Check("Estimator preserves modifiers", midRangeShooter.shooting.GetModifiers().Count, 1);
+        dice.SetSeed(null);
+        mm.Players[1][0] = defender;
+
         // 13. 核心状态与回合引擎不依赖 MatchManager 单例或终端
         var turnState = new GameState
         {

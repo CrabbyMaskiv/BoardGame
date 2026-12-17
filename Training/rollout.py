@@ -3,13 +3,14 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+import math
 import random
 
 import numpy as np
 
-from encoder import encode_observation_state
+from encoder import _to_basket, encode_observation_state, observation_options
 from environment import GameEnvironment
-from learning import Transition, choose_index, encode_candidates
+from learning import Transition, choose_index, choose_indices, encode_candidates
 
 
 HYBRID_POINT_VALUE = 0.02
@@ -29,6 +30,40 @@ def hybrid_reward(net_points, timed_reward, *, outcome):
     return reward
 
 
+@dataclass(frozen=True)
+class Potentials:
+    position_weight: float = 0
+    distance_decay: float = 20
+    shot_weight: float = 0
+    neutral_points: float = .9
+
+    def values(self, state, side):
+        """Evaluate both components from the same team's perspective across turn changes."""
+        offense = state['current_offense_side']
+        sign = 1 if offense == side else -1
+        players = next(t['players'] for t in state['teams'] if t['side'] == offense)
+        shooter = next((p for p in players if p and p['is_shooting']), None)
+        handler = shooter or next((p for p in players if p and p['has_ball']), None)
+        position = shot = 0.0
+        if self.position_weight and handler:
+            dx, dy = _to_basket(state, handler)
+            if (dx if offense == 0 else -dx) >= 0:
+                position = self.position_weight * math.exp(-math.hypot(dx, dy) / self.distance_decay)
+        if self.shot_weight and shooter:
+            estimate = shooter.get('shot_estimate')
+            if estimate is None:
+                raise ValueError('Missing pending shot estimate. Rebuild Kernel and enable include_shot_estimates.')
+            shot = self.shot_weight * (estimate['expected_points'] - self.neutral_points)
+        return sign * position, sign * shot
+
+    def shaping(self, before, after, actor, gamma, terminal):
+        if not (self.position_weight or self.shot_weight):
+            return 0., 0.
+        p, s = self.values(before, actor)
+        next_position, next_shot = (0., 0.) if terminal else self.values(after, actor)
+        return gamma * next_position - p, gamma * next_shot - s
+
+
 @dataclass
 class Episode:
     number: int
@@ -38,6 +73,8 @@ class Episode:
     reward_a: float = 0
     score_events: int = 0
     forced_proceeds: int = 0
+    position_abs: float = 0
+    shot_abs: float = 0
     actions: Counter = field(default_factory=Counter)
 
 
@@ -69,7 +106,9 @@ def score_shaping(before, after, acting_side, finished, scale):
 def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng):
     """Step environments concurrently and ingest results in fixed slot order."""
     workers = min(args.env_workers, args.steps)
-    features = {'uses_match_clock': model.uses_match_clock, 'uses_phase_budget': model.uses_phase_budget}
+    features = observation_options(model)
+    potentials = Potentials(args.position_potential, args.position_decay_ft,
+                            args.shot_potential, args.shot_neutral_points)
     check_net_reward = config.get('win_reward_half_life_seconds') is None
 
     def encode(obs):
@@ -93,15 +132,16 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
                 obs, rosters = result.result() if pool else result
                 slots[slot] = Episode(number, obs, encode(obs), rosters)
 
+            observations = [game.encoded for game in slots[:batch_size]]
+            epsilons = [args.epsilon_start + (args.epsilon_end - args.epsilon_start) * min(
+                1, (start + slot) / max(1, args.epsilon_decay_steps - 1)) for slot in range(batch_size)]
+            if batch_size == 1:
+                indices = [choose_index(model, *observations[0], behavior_rng, epsilons[0])]
+            else:
+                indices = choose_indices(model, observations, behavior_rng, epsilons)
             pending = []
-            for slot in range(batch_size):
-                game = slots[slot]
-                step = start + slot + 1
-                epsilon = args.epsilon_start + (args.epsilon_end - args.epsilon_start) * min(
-                    1, (step - 1) / args.epsilon_decay_steps)
-                state, candidates, vectors = game.encoded
-                index = choose_index(model, state, candidates, vectors, behavior_rng, epsilon)
-                action = candidates[index]
+            for slot, (epsilon, index) in enumerate(zip(epsilons, indices)):
+                action = observations[slot][1][index]
                 result = pool.submit(envs[slot].step, action) if pool else envs[slot].step(action)
                 pending.append((slot, epsilon, index, result))
 
@@ -114,7 +154,8 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
                 delta = (after[0] - before[0]) - (after[1] - before[1])
                 if check_net_reward and list(rewards) != [delta, -delta]:
                     raise ValueError('Environment reward differs from net-score changes')
-                if terminated or (model.uses_match_clock and truncated):
+                terminal = terminated or (model.uses_match_clock and truncated)
+                if terminal:
                     next_state = encode_observation_state(next_obs, encoder, **features)
                     next_encoded = (next_state, [], np.empty((0, model.ACTION_DIM), np.float32))
                 else:
@@ -126,9 +167,14 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
                     outcome_a = (1 if after[0] > after[1] else -1) if terminated else 0
                     reward_a = hybrid_reward(delta, reward_a, outcome=outcome_a)
                 acting_reward = reward_a if acting_side == 0 else -reward_a
+                position, shot = potentials.shaping(game.observation['state'], next_obs['state'],
+                                                     acting_side, args.gamma, terminal)
+                game.position_abs += abs(position)
+                game.shot_abs += abs(shot)
                 transition = Transition(state, vectors[index], float(acting_reward), next_encoded[0],
                     next_encoded[2], acting_side == next_obs['state']['current_turn_side'], terminated, truncated,
-                    shaping_reward=score_shaping(before, after, acting_side, finished, args.score_shaping))
+                    shaping_reward=score_shaping(before, after, acting_side, finished, args.score_shaping)
+                                   + position + shot)
                 scored = int(delta != 0)
                 game.score_events += scored
                 game.reward_a += reward_a
@@ -138,6 +184,7 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
                 if finished or step + workers > args.steps:
                     report = {'type': 'episode', 'episode': game.number, 'seed': args.seed + game.number,
                         'step': step, 'episode_steps': info['step_id'], 'score': after, 'reward_a_sum': game.reward_a,
+                        'position_shaping_abs_sum': game.position_abs, 'shot_shaping_abs_sum': game.shot_abs,
                         'match_seconds': next_obs['match_clock']['elapsed_seconds'], 'forced_proceeds': game.forced_proceeds,
                         'termination_reason': info['termination_reason'], 'terminated': terminated, 'truncated': truncated,
                         'budget_cutoff': not finished, 'score_events': game.score_events, 'action_counts': dict(game.actions)}

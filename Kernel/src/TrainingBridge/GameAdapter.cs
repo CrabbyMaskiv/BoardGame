@@ -137,7 +137,7 @@ public sealed class GameAdapter
                 match_clock = new { elapsed_seconds = gameSeconds, limit_seconds = config.MaxGameSeconds,
                     steps_remaining = config.MaxSteps - steps },
                 phase_actions_remaining = config.MaxActionsPerPhase - phaseActions,
-                state = JsonSerializer.Deserialize<JsonElement>(SnapshotWriter.SerializeState(manager, snapshotId)),
+                state = JsonSerializer.Deserialize<JsonElement>(SnapshotWriter.SerializeState(manager, snapshotId, config.IncludeShotEstimates)),
                 feasible = new[] {
                     JsonSerializer.Deserialize<JsonElement>(DefenseFocusPlan.Templates(manager, 0, snapshotId, PhaseLimitReached)),
                     JsonSerializer.Deserialize<JsonElement>(DefenseFocusPlan.Templates(manager, 1, snapshotId, PhaseLimitReached)) }

@@ -269,6 +269,31 @@ class EnvironmentTests(unittest.TestCase):
             self.assertFalse(obs['state']['teams'][side]['players'][0]['feasible_skills']['matchup'])
             self.assertFalse(any(a['action_id'] == 'matchup' for a in obs['feasible'][side]['actions']))
 
+    def test_pending_shot_blocks_basic_and_special_shots_until_resolution(self):
+        shots = {'shoot', 'BoardGame.PullUpShotSkill'}
+        with GameEnvironment() as env:
+            for first in sorted(shots):
+                with self.subTest(first=first):
+                    obs, _ = env.reset(seed=123, config={'rosters': [['Config/kevin_durant.json']] * 2,
+                                                         'include_shot_estimates': True})
+                    side = obs['decision_side']
+                    actor = {'side': side, 'index': 0}
+                    self.assertTrue(shots.issubset(a['action_id'] for a in obs['feasible'][side]['actions']))
+                    obs, *_ = env.step({'action_id': first, 'actor': actor})
+                    self.assertTrue(obs['state']['teams'][side]['players'][0]['is_shooting'])
+                    estimate = obs['state']['teams'][side]['players'][0]['shot_estimate']
+                    self.assertAlmostEqual(estimate['expected_points'],
+                                           estimate['field_goal_probability'] * estimate['point_value'])
+                    self.assertTrue(shots.isdisjoint(a['action_id'] for a in obs['feasible'][side]['actions']))
+                    for name in shots:
+                        with self.assertRaises(KernelError):
+                            env.step({'action_id': name, 'actor': actor})
+                    env.step(PROCEED)
+                    obs, _, _, _, info = env.step(PROCEED)
+                    self.assertEqual(info['step_id'], 3)
+                    self.assertFalse(obs['state']['teams'][side]['players'][0]['is_shooting'])
+                    self.assertIsNone(obs['state']['teams'][side]['players'][0]['shot_estimate'])
+
     def test_stop_requires_and_consumes_speed_marker(self):
         with GameEnvironment() as env:
             obs, _ = env.reset(seed=123, config={'rosters': [[None], [None]]})
@@ -281,12 +306,16 @@ class EnvironmentTests(unittest.TestCase):
             obs, *_ = env.step({'action_id': 'accelerate', 'actor': actor, 'parameters': {'angle': 0}})
             player = obs['state']['teams'][side]['players'][0]
             self.assertEqual(player['speed_up_angle_rad'], 0)
+            self.assertFalse(any(a['action_id'] == 'accelerate' for a in obs['feasible'][side]['actions']))
+            with self.assertRaises(KernelError):
+                env.step({'action_id': 'accelerate', 'actor': actor, 'parameters': {'angle': 1}})
             self.assertTrue(any(a['action_id'] == 'stop' for a in obs['feasible'][side]['actions']))
             obs, _, _, _, info = env.step(stop)
             stopped = obs['state']['teams'][side]['players'][0]
             self.assertEqual(info['step_id'], 2)
             self.assertIsNone(stopped['speed_up_angle_rad'])
             self.assertEqual(stopped['mobility'], player['mobility'] - 1)
+            self.assertTrue(any(a['action_id'] == 'accelerate' for a in obs['feasible'][side]['actions']))
             self.assertFalse(any(a['action_id'] == 'stop' for a in obs['feasible'][side]['actions']))
 
     def test_screen_angle_and_mobility_cost(self):

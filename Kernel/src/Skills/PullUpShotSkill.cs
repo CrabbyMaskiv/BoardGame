@@ -26,9 +26,9 @@ public class PullUpShotSkill : ISkill
 
     public bool Feasible()
     {
-        if (!_player.hasBall)
+        if (!_player.Shoot.CanShoot())
         {
-            LastFailReason = _player.name + " does not have the ball";
+            LastFailReason = _player.Shoot.LastFailReason;
             return false;
         }
         if (_player.mobility < MobilityCost.GetModifiedValue())

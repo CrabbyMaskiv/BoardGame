@@ -34,6 +34,7 @@ public sealed class TrainingConfig
     public bool TimeoutScorePaceReward { get; set; }
     public string OffenseMode { get; set; } = "normal";
     public bool RandomizeSetup { get; set; }
+    public bool IncludeShotEstimates { get; set; }
 
     public void Validate()
     {

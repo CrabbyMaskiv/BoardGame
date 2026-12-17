@@ -19,6 +19,15 @@ PLAYER_FEATURES = [
 GLOBAL_FEATURES = ['own_score/100', 'opponent_score/100', 'own_is_offense', 'shot_clock/24']
 MATCH_CLOCK_FEATURES = ('match_elapsed_seconds/300', 'match_remaining_seconds/300', 'match_steps_remaining/6000')
 PHASE_BUDGET_FEATURE = 'phase_actions_remaining/6'
+SHOT_CLOCK_URGENCY_FEATURE = '1/(shot_clock+1)'
+BASKET_RELATIVE_FEATURES = ('attacked_basket_distance/92', 'sin(angle-bearing)', 'cos(angle-bearing)')
+
+
+def _to_basket(state, player):
+    # MatchManager.GetBasketPosition uses the same attacking basket for both teams.
+    basket_x = 40.75 if state['current_offense_side'] == 0 else -40.75
+    position = player['position']
+    return basket_x - position['x'], -position['y']
 
 PARAMETERS = ['dist', 'r', 'angle', 'j', 'target', 'defender', 'focus', 'enabled', 'defense_foci']
 CONTINUOUS = ['dist', 'r', 'angle']
@@ -182,7 +191,16 @@ class Encoder:
             raise ValueError('Non-finite encoded value')
         return result
 
-    def encode_action(self, state, feasible, action):
+    def basket_distances(self, state):
+        distances = np.zeros(2 * self.n, dtype=np.float32)
+        for team in state['teams']:
+            for player in team['players']:
+                if player is not None:
+                    slot = self._slot(player, state['current_turn_side'])
+                    distances[slot] = math.hypot(*_to_basket(state, player)) / 92
+        return distances
+
+    def encode_action(self, state, feasible, action, *, uses_basket_relative=False):
         """Encode a concrete action, not a template. All supplied params are validated."""
         self._check_bundle(state, feasible)
         own = state['current_turn_side']
@@ -247,7 +265,19 @@ class Encoder:
                 if type(value) is not bool:
                     raise ValueError('enabled must be a boolean')
                 enabled[:] = [value, 1]
-        return np.concatenate([aid, actor, target, continuous, mask, focus, enabled, team_focus.ravel()])
+        parts = [aid, actor, target, continuous, mask, focus, enabled, team_focus.ravel()]
+        if uses_basket_relative:
+            direction = np.zeros(2, dtype=np.float32)
+            if 'angle' in params:
+                ref = template['actor']
+                team = next(t for t in state['teams'] if t['side'] == ref['side'])
+                dx, dy = _to_basket(state, team['players'][ref['index']])
+                # At the basket the bearing is undefined. Use the same neutral pair as an omitted angle.
+                if dx or dy:
+                    angle = params['angle'] - math.atan2(dy, dx)
+                    direction[:] = math.sin(angle), math.cos(angle)
+            parts.append(direction)
+        return np.concatenate(parts)
 
     def metadata(self, state, arrays):
         offset = 0
@@ -277,7 +307,14 @@ def to_torch(arrays):
     return {key: torch.from_numpy(value) for key, value in arrays.items()}
 
 
-def encode_observation_state(observation, encoder, *, uses_match_clock=False, uses_phase_budget=False):
+def observation_options(model):
+    """Keep optional observations consistent across training and inference."""
+    return {name: getattr(model, name, False) for name in
+            ('uses_match_clock', 'uses_phase_budget', 'uses_shot_clock_urgency', 'uses_basket_relative')}
+
+
+def encode_observation_state(observation, encoder, *, uses_match_clock=False, uses_phase_budget=False,
+                             uses_shot_clock_urgency=False, uses_basket_relative=False):
     vector = encoder.encode(observation['state'], observation['feasible'])['state_flat']
     features = []
     if uses_match_clock:
@@ -292,6 +329,10 @@ def encode_observation_state(observation, encoder, *, uses_match_clock=False, us
         if remaining is None:
             raise ValueError('This model needs max_actions_per_phase in the environment config')
         features.append(remaining / 6)
+    if uses_shot_clock_urgency:
+        features.append(1.0 / (observation['state']['shot_clock'] + 1))
+    if uses_basket_relative:
+        features.extend(encoder.basket_distances(observation['state']))
     return np.concatenate((vector, np.asarray(features, dtype=np.float32))) if features else vector
 
 

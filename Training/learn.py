@@ -1,6 +1,8 @@
 """Train a state-action Q network by zero-sum self-play."""
 import argparse
-from contextlib import closing
+from contextlib import closing, ExitStack
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 import hashlib
 import json
 import math
@@ -12,9 +14,10 @@ import time
 import numpy as np
 import torch
 
-from encoder import Encoder
+from encoder import Encoder, observation_options
 from environment import GameEnvironment
-from learning import DoubleDQN, ReplayBuffer, TerminalReplay, encode_candidates, choose_index
+from learning import (DoubleDQN, MultiStepReturns, ReplayBuffer, ScoringReplay, TerminalReplay,
+                      encode_candidates, choose_index, sample_batch)
 from model import create_model, load_model, checkpoint_metadata
 from rollout import HYBRID_POINT_VALUE, HYBRID_WIN_BONUS, collect_transitions, hybrid_reward, match_config
 from train import choose_action as random_action
@@ -29,49 +32,58 @@ def save_checkpoint(path, learner, encoder, step, manifest):
     temporary.replace(path)
 
 
-def evaluate(model, encoder, config, *, games, max_steps, seed, samples, hybrid=False):
-    """Fixed random opponent, paired A/B seats; evaluation never updates weights."""
-    rows = []
+def _init_eval_worker():
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
+
+
+def _evaluate_game(game, *, model, encoder, config, max_steps, seed, samples, hybrid):
+    features = observation_options(model)
     with GameEnvironment() as env:
-        for game in range(games):
-            learner_side = game % 2
-            episode_seed = seed + game // 2
-            game_config = match_config(config, episode_seed, swap=learner_side == 1)
-            if max_steps is not None:
-                game_config['max_steps'] = max_steps
-            obs, _ = env.reset(seed=episode_seed, config=game_config)
-            candidate_rng, opponent_rng = random.Random(episode_seed+21), random.Random(episode_seed+22)
-            forced_proceeds = 0
-            episode_return = 0.0
-            while True:
-                if obs['decision_side'] == learner_side:
-                    state, actions, vectors = encode_candidates(obs, encoder, candidate_rng, samples,
-                        uses_match_clock=model.uses_match_clock, uses_phase_budget=model.uses_phase_budget)
-                    action = actions[choose_index(model, state, actions, vectors, candidate_rng, 0)]
-                else:
-                    action = random_action(obs, opponent_rng)
-                obs, rewards, terminated, truncated, info = env.step(action)
-                forced_proceeds += int(info['forced_proceed'])
-                episode_return += rewards[learner_side]
-                if terminated or truncated:
-                    score = obs['state']['score']
-                    net = score[learner_side] - score[1-learner_side]
-                    terminal_reward = rewards[learner_side]
-                    if hybrid:
-                        outcome = (1 if net > 0 else -1) if terminated else 0
-                        episode_return = hybrid_reward(net, terminal_reward, outcome=outcome)
-                        terminal_reward = hybrid_reward(0, terminal_reward, outcome=outcome)
-                    rows.append({'seed': episode_seed, 'learner_side': learner_side, 'score': score,
-                                 'net_score': net, 'steps': info['step_id'], 'terminated': terminated,
-                                 'match_seconds': obs['match_clock']['elapsed_seconds'],
-                                 'forced_proceeds': forced_proceeds,
-                                 'termination_reason': info['termination_reason'],
-                                 'terminal_reward': terminal_reward, 'episode_return': episode_return,
-                                 'truncated': truncated, 'win': terminated and net > 0,
-                                 'loss': terminated and net < 0})
-                    if config.get('randomize_setup'):
-                        rows[-1]['rosters'] = game_config['rosters']
-                    break
+        learner_side = game % 2
+        episode_seed = seed + game // 2
+        game_config = match_config(config, episode_seed, swap=learner_side == 1)
+        if max_steps is not None:
+            game_config['max_steps'] = max_steps
+        obs, _ = env.reset(seed=episode_seed, config=game_config)
+        candidate_rng, opponent_rng = random.Random(episode_seed+21), random.Random(episode_seed+22)
+        forced_proceeds = 0
+        episode_return = 0.0
+        while True:
+            if obs['decision_side'] == learner_side:
+                state, actions, vectors = encode_candidates(obs, encoder, candidate_rng, samples, **features)
+                action = actions[choose_index(model, state, actions, vectors, candidate_rng, 0)]
+            else:
+                action = random_action(obs, opponent_rng)
+            obs, rewards, terminated, truncated, info = env.step(action)
+            forced_proceeds += int(info['forced_proceed'])
+            episode_return += rewards[learner_side]
+            if terminated or truncated:
+                score = obs['state']['score']
+                net = score[learner_side] - score[1-learner_side]
+                terminal_reward = rewards[learner_side]
+                if hybrid:
+                    outcome = (1 if net > 0 else -1) if terminated else 0
+                    episode_return = hybrid_reward(net, terminal_reward, outcome=outcome)
+                    terminal_reward = hybrid_reward(0, terminal_reward, outcome=outcome)
+                row = {'seed': episode_seed, 'learner_side': learner_side, 'score': score,
+                       'net_score': net, 'steps': info['step_id'], 'terminated': terminated,
+                       'match_seconds': obs['match_clock']['elapsed_seconds'],
+                       'forced_proceeds': forced_proceeds,
+                       'termination_reason': info['termination_reason'],
+                       'terminal_reward': terminal_reward, 'episode_return': episode_return,
+                       'truncated': truncated, 'win': terminated and net > 0,
+                       'loss': terminated and net < 0}
+                if config.get('randomize_setup'):
+                    row['rosters'] = game_config['rosters']
+                return row
+
+
+def evaluate(model, encoder, config, *, games, max_steps, seed, samples, hybrid=False, pool=None):
+    """Evaluate a frozen policy in seed and seat order, regardless of completion order."""
+    play = partial(_evaluate_game, model=model, encoder=encoder, config=config, max_steps=max_steps,
+                   seed=seed, samples=samples, hybrid=hybrid)
+    rows = list(pool.map(play, range(games)) if pool else map(play, range(games)))
     win_times = [r['match_seconds'] for r in rows if r['win']]
     return {'games': rows, 'wins': len(win_times), 'losses': sum(r['loss'] for r in rows),
             'truncated': sum(r['truncated'] for r in rows),
@@ -81,6 +93,11 @@ def evaluate(model, encoder, config, *, games, max_steps, seed, samples, hybrid=
 
 
 def main(argv=None):
+    with ExitStack() as resources:
+        _train(argv, resources)
+
+
+def _train(argv, resources):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=Path(__file__).with_name('examples') / 'race_to_11_config.json')
     parser.add_argument('--output-dir', type=Path, required=True)
@@ -89,12 +106,35 @@ def main(argv=None):
     parser.add_argument('--model-seed', type=int, default=0)
     parser.add_argument('--checkpoint', type=Path, help='Weights-only warm start, not exact training resume')
     parser.add_argument('--gamma', type=float, help='Per-command discount, defaults to 1 for a timed win reward')
+    parser.add_argument('--shot-clock-urgency', action='store_true',
+                        help='Add 1/(shot_clock+1) to the state, preserving existing checkpoint weights')
+    parser.add_argument('--basket-relative', action='store_true',
+                        help='Add player distances and explicit action angles relative to the attacked basket')
+    parser.add_argument('--n-step', type=int, help='TD horizon in commands per match (hybrid: 14, otherwise: 1)')
+    parser.add_argument('--one-step-weight', type=float, default=0.,
+                        help='Fraction of TD loss from one-step targets, remainder from --n-step')
+    parser.add_argument('--position-potential', type=float, default=0., help='Ball position weight (0 disables)')
+    parser.add_argument('--position-decay-ft', type=float, default=20., help='Position exponential decay length')
+    parser.add_argument('--shot-potential', type=float, default=0., help='Expected field goal points weight (0 disables)')
+    parser.add_argument('--shot-neutral-points', type=float, default=.9, help='Expected points for zero shot potential')
+    parser.add_argument('--include-shot-estimates', action='store_true',
+                        help='Request Kernel shot estimates even with shot shaping disabled')
     parser.add_argument('--learning-rate', type=float, default=1e-4)
     parser.add_argument('--batch-size', type=int, default=64)
     parser.add_argument('--warmup', type=int, default=512)
     parser.add_argument('--replay-capacity', type=int, default=10000)
+    parser.add_argument('--scoring-replay-samples', type=int, default=0,
+                        help='Samples per batch from scoring windows (0 disables)')
+    parser.add_argument('--scoring-events-per-slot', type=int, default=0,
+                        help='Unlock one scoring sample per N scoring events (0 uses fixed quota)')
+    parser.add_argument('--scoring-replay-window', type=int, default=14,
+                        help='Commands per scoring window, including the command that resolves the score')
+    parser.add_argument('--scoring-replay-capacity', type=int, default=4096,
+                        help='Maximum number of transitions retained in the scoring pool')
     parser.add_argument('--terminal-replay-samples', type=int, default=0,
                         help='Samples reserved for true-terminal experience per batch (0 disables)')
+    parser.add_argument('--terminal-games-per-slot', type=int, default=0,
+                        help='Unlock one terminal sample per N decisive games (0 uses fixed quota)')
     parser.add_argument('--terminal-replay-window', type=int, default=32,
                         help='Keep up to this many final steps from each match that reaches the target score')
     parser.add_argument('--terminal-replay-capacity', type=int, default=4096,
@@ -102,13 +142,15 @@ def main(argv=None):
     parser.add_argument('--update-every', type=int, default=4)
     parser.add_argument('--target-interval', type=int, default=250)
     parser.add_argument('--epsilon-start', type=float, default=1.0)
-    parser.add_argument('--epsilon-end', type=float, default=0.1)
+    parser.add_argument('--epsilon-end', type=float, default=0.2)
     parser.add_argument('--epsilon-decay-steps', type=int, default=10000)
     parser.add_argument('--continuous-samples', type=int, default=4)
     parser.add_argument('--checkpoint-every', type=int, default=2000)
-    parser.add_argument('--eval-games', type=int, default=4)
+    parser.add_argument('--eval-games', type=int, default=4,
+                        help='Paired games at initialization, each checkpoint and the end (0 disables)')
     parser.add_argument('--eval-max-steps', type=int, help='Override the evaluation command cap')
     parser.add_argument('--torch-threads', type=int, default=1)
+    parser.add_argument('--eval-workers', type=int, help='Parallel evaluation games (defaults to env-workers)')
     parser.add_argument('--env-workers', type=int, default=1, help='Concurrent Kernel matches during training')
     parser.add_argument('--randomize-setup', action='store_true',
                         help='Redraft both teams and randomize half-court positions and matchups by episode seed')
@@ -119,9 +161,22 @@ def main(argv=None):
     parser.add_argument('--hybrid-reward', action='store_true',
                         help='Keep net-point rewards and add a signed win bonus plus the timed payoff at target score')
     args = parser.parse_args(argv)
-    for name in ('steps', 'batch_size', 'warmup', 'replay_capacity', 'update_every', 'target_interval',
-                 'epsilon_decay_steps', 'continuous_samples', 'checkpoint_every', 'torch_threads', 'env_workers',
-                 'terminal_replay_window', 'terminal_replay_capacity'):
+    if args.eval_workers is None:
+        args.eval_workers = args.env_workers
+    if args.n_step is None:
+        args.n_step = 14 if args.hybrid_reward else 1
+    if not 0 <= args.one_step_weight <= 1:
+        parser.error('one-step-weight must be in [0, 1]')
+    if not all(math.isfinite(x) and x >= 0 for x in (args.position_potential, args.shot_potential)):
+        parser.error('Potential weights must be finite and nonnegative')
+    if not math.isfinite(args.position_decay_ft) or args.position_decay_ft <= 0:
+        parser.error('position-decay-ft must be finite and positive')
+    if not 0 <= args.shot_neutral_points <= 3:
+        parser.error('shot-neutral-points must be in [0, 3]')
+    for name in ('steps', 'n_step', 'batch_size', 'warmup', 'replay_capacity', 'update_every', 'target_interval',
+                 'epsilon_decay_steps', 'continuous_samples', 'checkpoint_every', 'torch_threads', 'env_workers', 'eval_workers',
+                 'terminal_replay_window', 'terminal_replay_capacity',
+                 'scoring_replay_window', 'scoring_replay_capacity'):
         if getattr(args, name) < 1:
             parser.error(f'{name} must be positive')
     if args.eval_max_steps is not None and args.eval_max_steps < 1:
@@ -130,15 +185,23 @@ def main(argv=None):
         parser.error('Expected 0 <= epsilon_end <= epsilon_start <= 1')
     if args.learning_rate <= 0 or args.batch_size > args.replay_capacity or args.warmup > args.replay_capacity:
         parser.error('Invalid learning rate or replay/warmup/batch sizes')
+    if min(args.terminal_games_per_slot, args.scoring_events_per_slot) < 0:
+        parser.error('Replay events per slot must be nonnegative')
     if not 0 <= args.terminal_replay_samples < args.batch_size:
         parser.error('terminal-replay-samples must be nonnegative and smaller than batch-size')
     if args.terminal_replay_samples and args.terminal_replay_capacity < args.terminal_replay_window:
         parser.error('terminal-replay-capacity must be at least terminal-replay-window')
+    if args.scoring_replay_samples < 0 or args.scoring_replay_samples + args.terminal_replay_samples > args.batch_size:
+        parser.error('scoring-replay-samples must be nonnegative and fit the batch with terminal-replay-samples')
+    if args.scoring_replay_samples and args.scoring_replay_capacity < args.scoring_replay_window:
+        parser.error('scoring-replay-capacity must be at least scoring-replay-window')
     if args.eval_games < 0 or args.eval_games % 2:
         parser.error('eval-games must be a nonnegative even number for paired seats')
     if not 0 <= args.seed <= 2**31 - args.steps - args.eval_games - 1000001:
         parser.error('seed out of range for training and held-out evaluations')
     config = json.loads(args.config.read_text(encoding='utf-8-sig'))
+    if args.shot_potential or args.include_shot_estimates:
+        config['include_shot_estimates'] = True
     if 'rosters' not in config:
         parser.error('Training config must explicitly specify rosters')
     if args.randomize_setup:
@@ -176,8 +239,8 @@ def main(argv=None):
     if args.score_shaping and (half_life is None or args.gamma != 1):
         parser.error('score-shaping requires a timed win reward and gamma=1')
     if args.hybrid_reward:
-        if half_life is None or args.gamma != 1:
-            parser.error('hybrid-reward requires a timed win reward and gamma=1')
+        if half_life is None:
+            parser.error('hybrid-reward requires a timed win reward')
         if args.score_shaping or config.get('timeout_score_pace_reward'):
             parser.error('hybrid-reward is incompatible with score-shaping and timeout-score-pace-reward')
     if args.eval_max_steps is None and not timed_match:
@@ -186,16 +249,26 @@ def main(argv=None):
     torch.use_deterministic_algorithms(True)
     torch.manual_seed(args.model_seed)
     encoder = Encoder()
-    model = (load_model(args.checkpoint, encoder, add_phase_budget=uses_phase_budget) if args.checkpoint
-             else create_model(args.model_seed, uses_match_clock=timed_match, uses_phase_budget=uses_phase_budget))
+    if args.checkpoint:
+        model = load_model(args.checkpoint, encoder, add_phase_budget=uses_phase_budget,
+                           add_shot_clock_urgency=args.shot_clock_urgency, add_basket_relative=args.basket_relative)
+    else:
+        model = create_model(args.model_seed, uses_match_clock=timed_match, uses_phase_budget=uses_phase_budget,
+                             uses_shot_clock_urgency=args.shot_clock_urgency, uses_basket_relative=args.basket_relative)
     if model.uses_match_clock != timed_match:
         parser.error('Checkpoint match-clock inputs do not match this training config')
     if model.uses_phase_budget != uses_phase_budget:
         parser.error('Checkpoint phase-budget input does not match this training config')
     learner = DoubleDQN(model, gamma=args.gamma, learning_rate=args.learning_rate,
-                        target_interval=args.target_interval, terminal_on_truncation=timed_match)
+                        target_interval=args.target_interval, terminal_on_truncation=timed_match,
+                        one_step_weight=args.one_step_weight)
     replay = ReplayBuffer(args.replay_capacity)
+    returns = MultiStepReturns(args.n_step, args.gamma, keep_one_step=args.one_step_weight > 0)
+    scoring_replay = (ScoringReplay(window=args.scoring_replay_window, capacity=args.scoring_replay_capacity,
+        events_per_slot=args.scoring_events_per_slot,
+        samples_per_batch=args.scoring_replay_samples) if args.scoring_replay_samples else None)
     terminal_replay = (TerminalReplay(window=args.terminal_replay_window, capacity=args.terminal_replay_capacity,
+        events_per_slot=args.terminal_games_per_slot,
         samples_per_batch=args.terminal_replay_samples) if args.terminal_replay_samples else None)
     candidate_rng, behavior_rng, replay_rng = [random.Random(args.seed+i) for i in (11, 12, 13)]
     args.output_dir.mkdir(parents=True, exist_ok=False)  # Never replace another experiment.
@@ -234,40 +307,72 @@ def main(argv=None):
     started = time.monotonic()
     print(f'Training CPU Double DQN: {args.steps} steps, {min(args.env_workers, args.steps)} concurrent matches, '
           f'{sum(p.numel() for p in model.parameters()):,} parameters', flush=True)
-    print('Evaluating initial weights against the fixed random baseline...', flush=True)
-    baseline = evaluate(model, encoder, config, games=args.eval_games, max_steps=args.eval_max_steps,
-                        seed=args.seed+1000000, samples=args.continuous_samples, hybrid=args.hybrid_reward)
-    (args.output_dir/'evaluation_before.json').write_text(json.dumps(baseline, indent=2), encoding='utf-8')
-    print(f'Initial evaluation: {baseline}', flush=True)
+
+    workers = min(args.eval_workers, args.eval_games)
+    pool = None
+    if workers > 1:
+        # Reuse processes across checkpoints. Each evaluation finishes before the next update.
+        pool = resources.enter_context(ProcessPoolExecutor(max_workers=workers, initializer=_init_eval_worker))
+
+    def evaluate_weights(label):
+        print(f'Evaluating {label} against the fixed random opponent...', flush=True)
+        result = evaluate(model, encoder, config, games=args.eval_games, max_steps=args.eval_max_steps,
+                          seed=args.seed+1000000, samples=args.continuous_samples, hybrid=args.hybrid_reward, pool=pool)
+        (args.output_dir/f'evaluation_{label}.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+        print(f'Evaluation {label}: {result}', flush=True)
+
+    if args.eval_games:
+        evaluate_weights('before')
     step, episodes, score_events, reward_events, training_reward_events = 0, 0, 0, 0, 0
+    replay_rows = nonzero_returns = 0
+    samples_drawn = nonzero_samples_drawn = 0
+
+    def replay_metrics():
+        result = {'samples_drawn': samples_drawn, 'nonzero_samples_drawn': nonzero_samples_drawn}
+        if scoring_replay is not None:
+            result['scoring_replay'] = scoring_replay.metrics()
+        if terminal_replay is not None:
+            result['terminal_replay'] = terminal_replay.metrics()
+        return result
+
     latest_update, status = None, 'running'
     try:
         transitions = collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng)
         with (args.output_dir/'metrics.jsonl').open('x', encoding='utf-8') as metrics, closing(transitions):
             for step, epsilon, episode, transition, scored, report in transitions:
-                replay.add(transition)
-                if terminal_replay is not None:
-                    terminal_replay.observe(episode, transition, episode_ended=report is not None)
+                rows = returns.observe(episode, transition, episode_ended=report is not None)
+                if scoring_replay is not None:
+                    scoring_replay.observe(episode, rows, scored=scored, episode_ended=report is not None)
+                for row in rows:
+                    replay.add(row)
+                    replay_rows += 1
+                    nonzero_returns += int(row.training_reward != 0)
+                    if terminal_replay is not None:
+                        terminal_replay.observe(episode, row, episode_ended=report is not None and row is rows[-1])
                 score_events += scored
                 reward_events += int(transition.reward != 0)
                 training_reward_events += int(transition.training_reward != 0)
                 if len(replay) >= max(args.warmup, args.batch_size) and step % args.update_every == 0:
-                    batch = (terminal_replay.sample(replay, args.batch_size, replay_rng) if terminal_replay is not None
-                             else replay.sample(args.batch_size, replay_rng))
+                    batch = sample_batch(replay, args.batch_size, replay_rng,
+                                         terminal=terminal_replay, scoring=scoring_replay)
                     latest_update = learner.update(batch)
+                    samples_drawn += len(batch)
+                    nonzero_samples_drawn += sum(item.reward != 0 for item in batch)
                     metrics.write(json.dumps({'type':'update', 'step':step, **latest_update})+'\n')
                 if step % 250 == 0:
                     row = {'type':'progress', 'step':step, 'episode':episode, 'epsilon':epsilon,
                            'replay_size':len(replay), 'score_events':score_events, 'nonzero_reward_transitions':reward_events,
                            'nonzero_training_reward_transitions':training_reward_events,
+                           'replay_rows_added':replay_rows, 'nonzero_replay_returns':nonzero_returns,
                            'elapsed_seconds':time.monotonic()-started, 'last_update':latest_update}
-                    if terminal_replay is not None:
-                        row['terminal_replay'] = terminal_replay.metrics()
+                    row.update(replay_metrics())
                     metrics.write(json.dumps(row)+'\n')
                     metrics.flush()
                     print(json.dumps(row), flush=True)
                 if step % args.checkpoint_every == 0:
                     save_checkpoint(args.output_dir/f'step_{step:07d}.pt', learner, encoder, step, manifest)
+                    if args.eval_games and step < args.steps:
+                        evaluate_weights(f'step_{step:07d}')
                 if report is not None:
                     episodes += 1
                     metrics.write(json.dumps(report)+'\n')
@@ -282,16 +387,13 @@ def main(argv=None):
         summary = {'status':status, 'steps':step, 'updates':learner.updates, 'episodes':episodes,
                    'nonzero_reward_transitions':reward_events, 'score_events':score_events,
                    'nonzero_training_reward_transitions':training_reward_events,
+                   'replay_rows_added':replay_rows, 'nonzero_replay_returns':nonzero_returns,
                    'elapsed_seconds':time.monotonic()-started,
                    'last_update':latest_update}
-        if terminal_replay is not None:
-            summary['terminal_replay'] = terminal_replay.metrics()
+        summary.update(replay_metrics())
         (args.output_dir/'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
-    print('Evaluating trained weights on the same held-out seeds...', flush=True)
-    after_eval = evaluate(model, encoder, config, games=args.eval_games, max_steps=args.eval_max_steps,
-                          seed=args.seed+1000000, samples=args.continuous_samples, hybrid=args.hybrid_reward)
-    (args.output_dir/'evaluation_after.json').write_text(json.dumps(after_eval, indent=2), encoding='utf-8')
-    print(f'Final evaluation: {after_eval}', flush=True)
+    if args.eval_games:
+        evaluate_weights('after')
     print(f'Weights saved to {args.output_dir / "latest.pt"}', flush=True)
 
 

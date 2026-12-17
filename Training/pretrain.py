@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from encoder import Encoder
+from encoder import Encoder, observation_options
 from environment import GameEnvironment
 from learning import choose_index, encode_candidates
 from match_report import MatchReport, balance_summary, court_snapshot
@@ -38,7 +38,7 @@ def collect(args, parser):
     model = load_model(args.checkpoint, encoder).eval()
     if not model.uses_match_clock or model.uses_phase_budget != (config.get('max_actions_per_phase') is not None):
         parser.error('Checkpoint time and phase budget features must match the collection config')
-    encode_options = {'uses_match_clock': True, 'uses_phase_budget': model.uses_phase_budget}
+    encode_options = observation_options(model)
     args.output_dir.mkdir(parents=True, exist_ok=False)
     manifest = {'format': 'board-game-mc-v1', 'model': checkpoint_metadata(encoder, model), 'environment': config,
                 'checkpoint': str(args.checkpoint.resolve()), 'seed': args.seed, 'games': args.games,

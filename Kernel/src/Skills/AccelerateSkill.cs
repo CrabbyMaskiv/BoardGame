@@ -30,6 +30,11 @@ public class AccelerateSkill : ISkill
     public bool Feasible()
     {
         MobilityCost.Value = CurrentBaseCost;
+        if (_player.speedUpMarker != null)
+        {
+            LastFailReason = _player.name + " is already accelerated";
+            return false;
+        }
         if (_player.mobility < MobilityCost.GetModifiedValue())
         {
             LastFailReason = _player.name + " insufficient mobility";

@@ -3,7 +3,7 @@ import math
 from pathlib import Path
 import unittest
 import numpy as np
-from encoder import Encoder, STATE_KEYS
+from encoder import Encoder, STATE_KEYS, encode_observation_state
 
 from tests.paths import FIXTURES
 
@@ -59,6 +59,36 @@ class EncoderTests(unittest.TestCase):
         vector = self.encoder.encode_action(self.state, self.feasible, {'action_id':'proceed','actor':None})
         self.assertEqual(vector[48+5], 1)
         self.assertEqual(vector[54+10], 1)
+
+    def test_basket_distances_and_actor_relative_angles(self):
+        # B0 acts on defense while A attacks the positive-x basket.
+        teams = {t['side']: t for t in self.state['teams']}
+        player = teams[1]['players'][0]
+        player['position'] = {'x': 40.75, 'y': -3}
+        teams[0]['players'][0]['position'] = {'x': 36.75, 'y': 3}
+        obs = {'state': self.state, 'feasible': self.feasible}
+        state = encode_observation_state(obs, self.encoder, uses_basket_relative=True)
+        np.testing.assert_array_equal(state[:-10], encode_observation_state(obs, self.encoder))
+        np.testing.assert_allclose(state[[-10, -5]], [3/92, 5/92])
+        np.testing.assert_array_equal(state[-9:-5], 0)
+        move = {'action_id': 'move', 'actor': {'side': 1, 'index': 0},
+                'parameters': {'dist': 1, 'r': 0, 'angle': 0}}
+
+        def encode(action):
+            vector = self.encoder.encode_action(self.state, self.feasible, action, uses_basket_relative=True)
+            np.testing.assert_array_equal(vector[:-2], self.encoder.encode_action(self.state, self.feasible, action))
+            return vector[-2:]
+
+        for angle, expected in [(0, [-1, 0]), (math.pi/2, [0, 1]), (math.pi, [1, 0])]:
+            move['parameters']['angle'] = angle
+            np.testing.assert_allclose(encode(move), expected, atol=1e-6)
+        np.testing.assert_array_equal(encode({'action_id': 'proceed', 'actor': None}), [0, 0])
+        for doc in [self.state, *self.feasible]:
+            doc['current_offense_side'] = 1
+        player['position'] = {'x': 0, 'y': 0}
+        np.testing.assert_allclose(encode(move), [0, 1], atol=1e-6)
+        player['position']['x'] = -40.75
+        np.testing.assert_array_equal(encode(move), [0, 0])
 
     def test_target_and_focus(self):
         action = {'action_id':'matchup','actor':{'side':1,'index':0},

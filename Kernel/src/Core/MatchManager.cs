@@ -587,7 +587,7 @@ public class MatchManager
     /// <summary>从篮板后方（篮筐与底线之间）投篮的难度惩罚（规则书4.3.1）。d20体系下基础难度整体降低，惩罚相应提高以保持"几乎不可能命中"。</summary>
     public const int BehindBackboardShotPenalty = 20;
 
-    internal int GetShotDifficulty(Player shootingPlayer)
+    internal int GetShotDifficulty(Player shootingPlayer, bool log = true)
     {
         Vector basketPosition = GetBasketPosition(currentOffenseSide);
         float distance = Vector.Distance(shootingPlayer.transform.position, basketPosition);
@@ -600,9 +600,9 @@ public class MatchManager
         if (behindBackboard)
         {
             difficulty += BehindBackboardShotPenalty;
-            Console.WriteLine($"Shot from behind the backboard: difficulty +{BehindBackboardShotPenalty}");
+            if (log) Console.WriteLine($"Shot from behind the backboard: difficulty +{BehindBackboardShotPenalty}");
         }
-        Console.WriteLine($"Shot distance: {distance:F1} ft, Shot difficulty: {difficulty}");
+        if (log) Console.WriteLine($"Shot distance: {distance:F1} ft, Shot difficulty: {difficulty}");
         return difficulty;
     }
 

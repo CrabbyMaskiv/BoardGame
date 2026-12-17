@@ -504,6 +504,9 @@ public class Player
     /// <summary>
     /// 构建带有熟练度和体力惩罚的临时 Attribute
     /// </summary>
+    internal int AbilityModifier(EAbility ability, string phase) =>
+        BuildModifiedAbility(ability).GetModifiedValue(phase);
+
     private Attribute<int> BuildModifiedAbility(EAbility ability)
     {
         var attr = GetAbility(ability);
@@ -667,9 +670,11 @@ public class Player
     /// 规则书4.3.1封盖：摸高 vs 投篮者的摸高拼点；
     /// 3英尺内无惩罚；此后每额外3英尺，封盖摸高再承受-1修正。
     /// </summary>
+    internal bool CanContestBlock(Player shooter) => isBlocking && matchup == shooter;
+
     public ContestResult OnBlockShot(Player shooter, string message = null)
     {
-        if (!isBlocking || matchup != shooter)
+        if (!CanContestBlock(shooter))
             return ContestResult.Failure;
 
         float distance = Vector.Distance(transform.position, shooter.transform.position);

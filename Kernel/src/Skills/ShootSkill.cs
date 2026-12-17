@@ -57,6 +57,11 @@ public class ShootSkill : ISkill
     #region 可行性 & 使用拆分
     public bool CanShoot()
     {
+        if (_player.isShooting)
+        {
+            LastFailReason = _player.name + " already has a queued shot";
+            return false;
+        }
         if (!_player.hasBall)
         {
             LastFailReason = _player.name + " does not have the ball";
@@ -79,6 +84,7 @@ public class ShootSkill : ISkill
 
     public void ExecuteShot(bool spendDefaultResources = true)
     {
+        if (!CanShoot()) return;
         if (spendDefaultResources)
         {
             _player.SpendMobility(MobilityCost.GetModifiedValue());
