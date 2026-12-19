@@ -16,9 +16,10 @@ import torch
 
 from encoder import Encoder, observation_options
 from environment import GameEnvironment
+from match_report import MatchLog
 from learning import (DoubleDQN, MultiStepReturns, ReplayBuffer, ScoringReplay, TerminalReplay,
                       encode_candidates, choose_index, sample_batch)
-from model import create_model, load_model, checkpoint_metadata
+from model import NETWORKS, create_model, load_model, checkpoint_metadata
 from rollout import HYBRID_POINT_VALUE, HYBRID_WIN_BONUS, collect_transitions, hybrid_reward, match_config
 from train import choose_action as random_action
 
@@ -37,15 +38,17 @@ def _init_eval_worker():
     torch.use_deterministic_algorithms(True)
 
 
-def _evaluate_game(game, *, model, encoder, config, max_steps, seed, samples, hybrid):
+def _evaluate_game(game, *, model, encoder, config, max_steps, seed, samples, hybrid, log_dir=None):
     features = observation_options(model)
-    with GameEnvironment() as env:
+    with GameEnvironment() as env, ExitStack() as logs:
         learner_side = game % 2
         episode_seed = seed + game // 2
         game_config = match_config(config, episode_seed, swap=learner_side == 1)
         if max_steps is not None:
             game_config['max_steps'] = max_steps
         obs, _ = env.reset(seed=episode_seed, config=game_config)
+        if log_dir:
+            log = logs.enter_context(MatchLog(log_dir, obs, game, episode_seed, game_config['rosters'], learner_side))
         candidate_rng, opponent_rng = random.Random(episode_seed+21), random.Random(episode_seed+22)
         forced_proceeds = 0
         episode_return = 0.0
@@ -55,7 +58,10 @@ def _evaluate_game(game, *, model, encoder, config, max_steps, seed, samples, hy
                 action = actions[choose_index(model, state, actions, vectors, candidate_rng, 0)]
             else:
                 action = random_action(obs, opponent_rng)
+            before = obs
             obs, rewards, terminated, truncated, info = env.step(action)
+            if log_dir:
+                log.log(before, action, obs, info, rewards, terminated, truncated)
             forced_proceeds += int(info['forced_proceed'])
             episode_return += rewards[learner_side]
             if terminated or truncated:
@@ -79,10 +85,10 @@ def _evaluate_game(game, *, model, encoder, config, max_steps, seed, samples, hy
                 return row
 
 
-def evaluate(model, encoder, config, *, games, max_steps, seed, samples, hybrid=False, pool=None):
+def evaluate(model, encoder, config, *, games, max_steps, seed, samples, hybrid=False, pool=None, log_dir=None):
     """Evaluate a frozen policy in seed and seat order, regardless of completion order."""
     play = partial(_evaluate_game, model=model, encoder=encoder, config=config, max_steps=max_steps,
-                   seed=seed, samples=samples, hybrid=hybrid)
+                   seed=seed, samples=samples, hybrid=hybrid, log_dir=log_dir)
     rows = list(pool.map(play, range(games)) if pool else map(play, range(games)))
     win_times = [r['match_seconds'] for r in rows if r['win']]
     return {'games': rows, 'wins': len(win_times), 'losses': sum(r['loss'] for r in rows),
@@ -104,14 +110,19 @@ def _train(argv, resources):
     parser.add_argument('--steps', type=int, default=12000)
     parser.add_argument('--seed', type=int, default=20261121)
     parser.add_argument('--model-seed', type=int, default=0)
+    parser.add_argument('--architecture', choices=NETWORKS,
+                        help='Fresh network (default mlp). Checkpoints select their saved architecture.')
     parser.add_argument('--checkpoint', type=Path, help='Weights-only warm start, not exact training resume')
+    parser.add_argument('--restore-learner', action='store_true',
+                        help='Also restore target weights, Adam state and update counter. Replay starts empty.')
+    parser.add_argument('--eval-seed', type=int, help='First evaluation seed, defaults to training seed + 1000000')
     parser.add_argument('--gamma', type=float, help='Per-command discount, defaults to 1 for a timed win reward')
     parser.add_argument('--shot-clock-urgency', action='store_true',
                         help='Add 1/(shot_clock+1) to the state, preserving existing checkpoint weights')
     parser.add_argument('--basket-relative', action='store_true',
                         help='Add player distances and explicit action angles relative to the attacked basket')
     parser.add_argument('--n-step', type=int, help='TD horizon in commands per match (hybrid: 14, otherwise: 1)')
-    parser.add_argument('--one-step-weight', type=float, default=0.,
+    parser.add_argument('--one-step-weight', type=float,
                         help='Fraction of TD loss from one-step targets, remainder from --n-step')
     parser.add_argument('--position-potential', type=float, default=0., help='Ball position weight (0 disables)')
     parser.add_argument('--position-decay-ft', type=float, default=20., help='Position exponential decay length')
@@ -146,10 +157,16 @@ def _train(argv, resources):
     parser.add_argument('--epsilon-decay-steps', type=int, default=10000)
     parser.add_argument('--continuous-samples', type=int, default=4)
     parser.add_argument('--checkpoint-every', type=int, default=2000)
+    parser.add_argument('--match-logs', action='store_true',
+                        help='Save per-game statistics and compressed command logs for training and evaluation')
     parser.add_argument('--eval-games', type=int, default=4,
                         help='Paired games at initialization, each checkpoint and the end (0 disables)')
     parser.add_argument('--eval-max-steps', type=int, help='Override the evaluation command cap')
-    parser.add_argument('--torch-threads', type=int, default=1)
+    parser.add_argument('--fast-training', action='store_true',
+                        help='Use sampled TD and four trainer threads unless overridden')
+    parser.add_argument('--sample-td', action=argparse.BooleanOptionalAction, default=None,
+                        help='Sample one TD horizon per row with probability given by --one-step-weight')
+    parser.add_argument('--torch-threads', type=int)
     parser.add_argument('--eval-workers', type=int, help='Parallel evaluation games (defaults to env-workers)')
     parser.add_argument('--env-workers', type=int, default=1, help='Concurrent Kernel matches during training')
     parser.add_argument('--randomize-setup', action='store_true',
@@ -161,10 +178,22 @@ def _train(argv, resources):
     parser.add_argument('--hybrid-reward', action='store_true',
                         help='Keep net-point rewards and add a signed win bonus plus the timed payoff at target score')
     args = parser.parse_args(argv)
+    if args.restore_learner and not args.checkpoint:
+        parser.error('--restore-learner requires --checkpoint')
+    if args.eval_seed is None:
+        args.eval_seed = args.seed + 1000000
+    if not 0 <= args.eval_seed <= 2**31 - max(1, args.eval_games):
+        parser.error('Evaluation seed out of range')
+    if args.torch_threads is None:
+        args.torch_threads = 4 if args.fast_training else 1
+    if args.sample_td is None:
+        args.sample_td = args.fast_training
     if args.eval_workers is None:
         args.eval_workers = args.env_workers
     if args.n_step is None:
-        args.n_step = 14 if args.hybrid_reward else 1
+        args.n_step = 14 if args.hybrid_reward or args.fast_training else 1
+    if args.one_step_weight is None:
+        args.one_step_weight = .3 if args.sample_td and args.n_step > 1 else 0.
     if not 0 <= args.one_step_weight <= 1:
         parser.error('one-step-weight must be in [0, 1]')
     if not all(math.isfinite(x) and x >= 0 for x in (args.position_potential, args.shot_potential)):
@@ -253,15 +282,31 @@ def _train(argv, resources):
         model = load_model(args.checkpoint, encoder, add_phase_budget=uses_phase_budget,
                            add_shot_clock_urgency=args.shot_clock_urgency, add_basket_relative=args.basket_relative)
     else:
-        model = create_model(args.model_seed, uses_match_clock=timed_match, uses_phase_budget=uses_phase_budget,
+        model = create_model(args.model_seed, architecture=args.architecture or 'mlp',
+                             uses_match_clock=timed_match, uses_phase_budget=uses_phase_budget,
                              uses_shot_clock_urgency=args.shot_clock_urgency, uses_basket_relative=args.basket_relative)
+    if args.architecture and model.architecture != NETWORKS[args.architecture].architecture:
+        parser.error('Requested architecture does not match checkpoint')
+    args.architecture = next(name for name, cls in NETWORKS.items() if model.architecture == cls.architecture)
     if model.uses_match_clock != timed_match:
         parser.error('Checkpoint match-clock inputs do not match this training config')
     if model.uses_phase_budget != uses_phase_budget:
         parser.error('Checkpoint phase-budget input does not match this training config')
     learner = DoubleDQN(model, gamma=args.gamma, learning_rate=args.learning_rate,
                         target_interval=args.target_interval, terminal_on_truncation=timed_match,
-                        one_step_weight=args.one_step_weight)
+                        one_step_weight=args.one_step_weight,
+                        horizon_seed=args.seed + 14 if args.sample_td else None)
+    if args.restore_learner:
+        saved = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
+        if not {'target_state_dict', 'optimizer_state_dict', 'training'} <= saved.keys():
+            parser.error('--restore-learner requires a training checkpoint')
+        learner.target.load_state_dict(saved['target_state_dict'], strict=True)
+        learner.optimizer.load_state_dict(saved['optimizer_state_dict'])
+        for group in learner.optimizer.param_groups:
+            group['lr'] = args.learning_rate
+        learner.updates = saved['training']['updates']
+        print(f"Restored learner at step {saved['training']['step']} after {learner.updates} updates. Replay starts empty.", flush=True)
+        del saved
     replay = ReplayBuffer(args.replay_capacity)
     returns = MultiStepReturns(args.n_step, args.gamma, keep_one_step=args.one_step_weight > 0)
     scoring_replay = (ScoringReplay(window=args.scoring_replay_window, capacity=args.scoring_replay_capacity,
@@ -317,7 +362,8 @@ def _train(argv, resources):
     def evaluate_weights(label):
         print(f'Evaluating {label} against the fixed random opponent...', flush=True)
         result = evaluate(model, encoder, config, games=args.eval_games, max_steps=args.eval_max_steps,
-                          seed=args.seed+1000000, samples=args.continuous_samples, hybrid=args.hybrid_reward, pool=pool)
+                          seed=args.eval_seed, samples=args.continuous_samples, hybrid=args.hybrid_reward, pool=pool,
+                          log_dir=args.output_dir/'matches'/'evaluation'/label if args.match_logs else None)
         (args.output_dir/f'evaluation_{label}.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
         print(f'Evaluation {label}: {result}', flush=True)
 
@@ -329,6 +375,8 @@ def _train(argv, resources):
 
     def replay_metrics():
         result = {'samples_drawn': samples_drawn, 'nonzero_samples_drawn': nonzero_samples_drawn}
+        if args.sample_td:
+            result['td_horizon_draws'] = {'one_step': learner.short_draws, 'n_step': learner.long_draws}
         if scoring_replay is not None:
             result['scoring_replay'] = scoring_replay.metrics()
         if terminal_replay is not None:

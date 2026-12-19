@@ -1,4 +1,5 @@
 import copy
+import gzip
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -132,6 +133,42 @@ class LearningTests(unittest.TestCase):
         self.assertAlmostEqual(stats['one_step_loss'], .6, places=6)
         self.assertAlmostEqual(stats['n_step_loss'], 1.5, places=6)
         self.assertAlmostEqual(stats['loss'], .3*.6 + .7*1.5, places=6)
+
+    def test_sampled_td_uses_one_bootstrap_and_row_mean(self):
+        model = create_model(1)
+        with torch.no_grad():
+            for param in model.parameters():
+                param.zero_()
+        learner = DoubleDQN(model, gamma=.5, one_step_weight=.3, horizon_seed=123,
+                            terminal_on_truncation=True)
+        s, a = np.zeros(2784, np.float32), np.zeros(104, np.float32)
+        first = Transition(s, a, 0, s, a[None], False, False, False, shaping_reward=-.1)
+        full = Transition(s, a, 2, s, a[None], True, False, True, steps=14, one_step=first)
+        tail = Transition(s, a, 0, s, a[None], True, True, False)
+        rng = random.Random(123)
+        selected = [rng.random() < .3 for _ in range(64)]
+        with patch.object(learner, 'next_values', return_value=torch.full((64,), 2.)) as bootstrap:
+            metrics = learner.update([full] * 63 + [tail])
+        bootstrap.assert_called_once()
+        rows = bootstrap.call_args.args[0]
+        for i in range(63):
+            self.assertIs(rows[i], first if selected[i] else full)
+        self.assertIs(rows[-1], tail)
+        self.assertEqual(learner.short_draws, sum(selected))
+        self.assertEqual(learner.long_draws, 64 - sum(selected))
+        short = sum(selected[:-1])
+        self.assertAlmostEqual(metrics['loss'], (short*.6 + (63-short)*1.5)/64, places=6)
+
+    def test_sampled_td_single_horizon_batches(self):
+        s, a = np.zeros(2784, np.float32), np.zeros(104, np.float32)
+        first = Transition(s, a, 0, s, a[None], True, True, False)
+        full = Transition(s, a, 1, s, a[None], True, True, False, steps=14, one_step=first)
+        for weight in (0., 1.):
+            learner = DoubleDQN(create_model(), one_step_weight=weight, horizon_seed=0)
+            stats = learner.update([full])
+            key = 'one_step_loss' if weight else 'n_step_loss'
+            self.assertEqual(stats['loss'], stats[key])
+            self.assertTrue(np.isfinite(stats['loss']))
 
     def test_score_shaping_cancels_across_turn_changes_and_game_endings(self):
         # Team B resolves an A basket, then team A resolves a B basket.
@@ -489,7 +526,13 @@ class LearningTests(unittest.TestCase):
             for seed in (21, 29):
                 model.load_state_dict(create_model(seed, uses_match_clock=True, uses_phase_budget=True).state_dict())
                 expected = evaluate(model, encoder, config, **settings)
-                self.assertEqual(evaluate(model, encoder, config, pool=pool, **settings), expected)
+                with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:
+                    root = Path(directory)
+                    self.assertEqual(evaluate(model, encoder, config, pool=pool, log_dir=root, **settings), expected)
+                    for side, game in enumerate(expected['games']):
+                        stats = json.loads((root/f'game_{side:06d}.json').read_text(encoding='utf-8'))
+                        self.assertEqual(stats['learner_side'], side)
+                        self.assertEqual(stats['score'], game['score'])
 
     def test_parallel_training_resets_and_uses_exact_global_step_budget(self):
         with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:
@@ -502,7 +545,7 @@ class LearningTests(unittest.TestCase):
             command = [sys.executable, str(TRAINING_ROOT/'learn.py'), '--output-dir', str(output),
                        '--config', str(config_path), '--env-workers', '4', '--steps', '29',
                        '--warmup', '8', '--batch-size', '4', '--eval-games', '0',
-                       '--continuous-samples', '1', '--checkpoint-every', '12']
+                       '--continuous-samples', '1', '--checkpoint-every', '12', '--match-logs']
             result = subprocess.run(command, cwd=TRAINING_ROOT, capture_output=True, text=True, timeout=90,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
@@ -518,6 +561,18 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(sorted(g['episode_steps'] for g in games if g['budget_cutoff']), [2, 2, 2, 3])
             self.assertTrue(all(sum(g['action_counts'].values()) == g['episode_steps'] for g in games))
             self.assertTrue((output/'step_0000024.pt').is_file())
+            steps = []
+            for game in games:
+                path = output/'matches'/'training'/f"game_{game['episode']:06d}"
+                stats = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))
+                self.assertEqual(stats['budget_cutoff'], game['budget_cutoff'])
+                with gzip.open(path.with_suffix('.jsonl.gz'), 'rt', encoding='utf-8') as stream:
+                    commands = [json.loads(line) for line in stream]
+                self.assertEqual(len(commands), game['episode_steps'])
+                self.assertEqual(commands[0]['seed'], game['seed'])
+                self.assertEqual(commands[-1]['after']['score'], game['score'])
+                steps.extend(row['training_step'] for row in commands)
+            self.assertEqual(sorted(steps), list(range(1, 30)))
 
 
 if __name__ == '__main__':

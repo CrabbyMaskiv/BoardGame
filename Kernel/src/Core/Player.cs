@@ -670,7 +670,7 @@ public class Player
     /// 规则书4.3.1封盖：摸高 vs 投篮者的摸高拼点；
     /// 3英尺内无惩罚；此后每额外3英尺，封盖摸高再承受-1修正。
     /// </summary>
-    internal bool CanContestBlock(Player shooter) => isBlocking && matchup == shooter;
+    internal bool CanContestBlock(Player shooter) => isBlocking && matchup == shooter && Block.InRange(shooter);
 
     public ContestResult OnBlockShot(Player shooter, string message = null)
     {
@@ -723,11 +723,7 @@ public class Player
     }
     public AttributeModifier<int> OnContestShot(Player shooter)
     {
-        if (matchup != shooter)
-            return null;
-
-        float distance = Vector.Distance(transform.position, shooter.transform.position);
-        if (distance > Block.blockRange)
+        if (matchup != shooter || !Block.InRange(shooter))
             return null;
 
         return new AttributeModifier<int>($"{name} block contest", Block.blockEffect);

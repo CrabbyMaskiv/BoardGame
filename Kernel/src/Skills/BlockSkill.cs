@@ -24,6 +24,9 @@ public class BlockSkill : ISkill
         MobilityCost = new Attribute<float>(BaseMobilityCost);
     }
 
+    internal bool InRange(Player? target) => target != null &&
+        Vector.Distance(_player.transform.position, target.transform.position) <= blockRange;
+
     public bool Feasible()
     {
         if (_player.side == MatchManager.Instance.currentOffenseSide)
@@ -34,6 +37,11 @@ public class BlockSkill : ISkill
         if (_player.isBlocking)
         {
             LastFailReason = _player.name + " is already blocking";
+            return false;
+        }
+        if (!InRange(_player.matchup))
+        {
+            LastFailReason = $"{_player.name} needs a matchup within {blockRange} feet to block";
             return false;
         }
         if (_player.mobility < MobilityCost.GetModifiedValue())

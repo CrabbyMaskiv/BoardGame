@@ -517,7 +517,7 @@ public class MatchManager
         var result = shootingPlayer.Shoot.Resolve();
         int scoringSide = shootingPlayer.side;
 
-        if (result.blocker != null)
+        if (result.blocker != null || result.airball)
         {
             ChangePossession();
             return;

@@ -10,6 +10,7 @@ import numpy as np
 
 from encoder import _to_basket, encode_observation_state, observation_options
 from environment import GameEnvironment
+from match_report import MatchLog
 from learning import Transition, choose_index, choose_indices, encode_candidates
 
 
@@ -70,6 +71,7 @@ class Episode:
     observation: dict
     encoded: tuple
     rosters: list
+    log: MatchLog | None = None
     reward_a: float = 0
     score_events: int = 0
     forced_proceeds: int = 0
@@ -118,6 +120,7 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
         envs = [stack.enter_context(GameEnvironment()) for _ in range(workers)]
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=workers)) if workers > 1 else None
         slots = [None] * workers
+        logs = [stack.enter_context(ExitStack()) for _ in range(workers)] if args.match_logs else None
         next_episode = 0
         for start in range(0, args.steps, workers):
             batch_size = min(workers, args.steps - start)
@@ -131,6 +134,9 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
             for slot, number, result in resets:
                 obs, rosters = result.result() if pool else result
                 slots[slot] = Episode(number, obs, encode(obs), rosters)
+                if logs:
+                    slots[slot].log = logs[slot].enter_context(MatchLog(
+                        args.output_dir/'matches'/'training', obs, number, args.seed + number, rosters))
 
             observations = [game.encoded for game in slots[:batch_size]]
             epsilons = [args.epsilon_start + (args.epsilon_end - args.epsilon_start) * min(
@@ -181,7 +187,14 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
                 game.forced_proceeds += info['forced_proceed']
                 game.actions[candidates[index]['action_id']] += 1
                 report = None
+                if game.log:
+                    game.log.log(game.observation, candidates[index], next_obs, info, rewards, terminated, truncated,
+                                 cutoff=not finished and step + workers > args.steps, training_step=step,
+                                 epsilon=epsilon, reward=transition.reward, training_reward=transition.training_reward,
+                                 position_shaping=position, shot_shaping=shot)
                 if finished or step + workers > args.steps:
+                    if logs:
+                        logs[slot].close()
                     report = {'type': 'episode', 'episode': game.number, 'seed': args.seed + game.number,
                         'step': step, 'episode_steps': info['step_id'], 'score': after, 'reward_a_sum': game.reward_a,
                         'position_shaping_abs_sum': game.position_abs, 'shot_shaping_abs_sum': game.shot_abs,

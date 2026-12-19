@@ -86,6 +86,31 @@ public static class Verify
         shooting.RemoveModifier(rhythm);
         Check("Remove后恢复基础值", shooting.GetModifiedValue(ShootSkill.PhaseShotRoll), 8);
 
+        var rhythmPlayer = new Player("Rhythm", 2, 0, 0, 0, 0, 0, 50);
+        var rhythmSkill = new FindRhythmSkill(rhythmPlayer);
+        rhythmPlayer.AddCustomSkill("BoardGame.FindRhythmSkill", rhythmSkill);
+        rhythmPlayer.shooting.AddModifier(rhythm); // An unrelated bonus for the same shot phase.
+        for (int turn = 1; turn <= 3; turn++)
+        {
+            rhythmPlayer.StartTurnMobility(5);
+            rhythmSkill.Use();
+            rhythmSkill.Use();
+            Check("Two rhythm uses cost four AP", rhythmPlayer.mobility, 1);
+            Check("Two rhythm uses cost two stamina", rhythmPlayer.stamina, 50 - 2 * turn);
+            Check("Third use requires more AP", rhythmSkill.Feasible(), false);
+            rhythmSkill.Use();
+            Check("Both bonuses stack for this shot roll",
+                rhythmPlayer.shooting.GetModifiedValue(ShootSkill.PhaseShotRoll), 5);
+            Check("Rhythm does not affect a block contest",
+                rhythmPlayer.shooting.GetModifiedValue(ShootSkill.PhaseBlockContest), 2);
+            rhythmPlayer.RefreshAll();
+            Check("No rhythm stacks survive the turn",
+                rhythmPlayer.shooting.GetModifiedValue(ShootSkill.PhaseShotRoll), 3);
+            Check("Refresh preserves the unrelated modifier only", rhythmPlayer.shooting.GetModifiers().Count, 1);
+            rhythmSkill.Refresh();
+            Check("Repeated refresh leaves other bonuses intact", rhythmPlayer.shooting.GetModifiers()[0], rhythm);
+        }
+
         // 6. Stephen Curry 角色卡：属性、被动buff、自定义技能加载
         const string curryJson = @"{
             ""Name"": ""Stephen Curry"", ""Shooting"": 5, ""Vertical"": 0, ""Lateral"": 2,
@@ -443,11 +468,102 @@ public static class Verify
         var defenseBlocker = new Player("Defense blocker", 0, 0, 0, 0, 0, 0, 10);
         defenseBlocker.SetSide(1);
         Check("进攻方不能封盖", offenseBlocker.Block.Feasible(), false);
-        Check("防守方可以封盖", defenseBlocker.Block.Feasible(), true);
+        Check("Block requires a matchup", defenseBlocker.Block.Feasible(), false);
+        defenseBlocker.matchup = offenseBlocker;
+        offenseBlocker.transform = new Transform(0, 0, 0);
+        defenseBlocker.transform = new Transform(8, 0, 0);
+        mm.SetPlayerCounts(1, 1);
+        mm.Players[0][0] = offenseBlocker;
+        mm.Players[1][0] = defenseBlocker;
+        Check("Block allowed at eight feet", defenseBlocker.Block.Feasible(), true);
+        defenseBlocker.Block.Use();
+        Check("In-range block affects estimate", ShotEstimate.Calculate(offenseBlocker).BlockProbability > 0, true);
+        defenseBlocker.transform = new Transform(8.01f, 0, 0);
+        Check("Moved out of range before resolution", defenseBlocker.CanContestBlock(offenseBlocker), false);
+        Check("Distant block excluded from estimate", ShotEstimate.Calculate(offenseBlocker).BlockProbability, 0.0);
+        defenseBlocker.Block.Refresh();
+        Check("Cannot declare a distant block", defenseBlocker.Block.Feasible(), false);
         Check("3英尺内封盖无距离惩罚", BlockSkill.GetDistancePenalty(3f), 0);
         Check("6英尺封盖距离惩罚-1", BlockSkill.GetDistancePenalty(6f), -1);
         Check("9英尺封盖距离惩罚-2", BlockSkill.GetDistancePenalty(9f), -2);
 
+        mm.SetPlayerCounts(2, 1);
+        mm.Players[0][0] = offenseBlocker;
+        mm.Players[0][1] = catcher;
+        mm.Players[1][0] = defenseBlocker;
+        offenseBlocker.isShooting = true;
+        var crash = catcher.CustomSkills["BoardGame.CrashBoardsSkill"];
+        int initialStamina = catcher.stamina;
+        crash.Use(6);
+        Check("Invalid crash preserves use", crash.Feasible(), true);
+        crash.Use(1, 0);
+        Check("Crash unavailable after use", crash.Feasible(), false);
+        crash.Use(1, 0);
+        Check("Repeated crash costs nothing", catcher.stamina, initialStamina - 1);
+        catcher.RefreshAll();
+        Check("Crash refreshed next turn", crash.Feasible(), true);
+
+        mm.SetInteraction(new TrainingBridge.TrainingInteraction("normal", new TrainingBridge.FixedSetupPolicy()));
+        mm.SetPlayerCounts(1, 1);
+        // The airball starts a fresh shot clock for the live rebound case.
+        foreach (int deficit in new[] { 14, 13 })
+        {
+            mm.currentOffenseSide = mm.currentTurnSide = 0;
+            // A guaranteed offensive rebound distinguishes a live miss from a turnover.
+            var shooter = new Player("Shooter", 0, 50, 0, 0, 0, 0, 50);
+            shooter.SetSide(0);
+            shooter.transform = new Transform(0, 0, 0);
+            shooter.SetHasBall(true);
+            mm.Players[0][0] = shooter;
+            mm.Players[1][0] = defenseBlocker;
+            defenseBlocker.transform = new Transform(10, 0, 0);
+            defenseBlocker.SetHasBall(false);
+            defenseBlocker.matchup = shooter;
+            shooter.Shoot.Use();
+            mm.Proceed();
+            int difficulty = mm.GetShotDifficulty(shooter);
+            dice.SetSeed(177);
+            var expected = new Random(177);
+            shooter.shooting.AddModifier(new AttributeModifier<int>("Test margin", difficulty - deficit - expected.Next(1, 21)));
+            mm.Proceed();
+            Check($"Possession after missing by {deficit}", mm.currentOffenseSide, deficit == 14 ? 1 : 0);
+            Check("Next offense acts first", mm.currentTurnSide, mm.currentOffenseSide);
+            if (deficit == 14)
+            {
+                Check("Airball skips rebound dice", dice.Roll1D20(), expected.Next(1, 21));
+                Check("Airball resets shot clock", mm.ShotClock, MatchManager.NormalOffenseShotClock);
+                Check("Defense receives ball", defenseBlocker.hasBall, true);
+            }
+        }
+        dice.SetSeed(null);
+        mm.SetInteraction(new ConsoleGameInteraction());
+        mm.SetPlayerCounts(3, 1);
+        mm.Players[0][0] = passer;
+        mm.Players[0][1] = catcher;
+        mm.Players[0][2] = offenseBlocker;
+        mm.Players[1][0] = defenseBlocker;
+        passer.RefreshAll();
+        passer.SetHasBall(true);
+        var passes = new PassSkill[] { passer.Pass, new PocketPassSkill(passer),
+            new LobPassSkill(passer), new CreativePassSkill(passer) };
+        foreach (var first in passes)
+        {
+            passer.StartTurnMobility(10);
+            Check("Pass available after refresh", first.Feasible(), true);
+            first.Use(1);
+            int staminaAfterPass = passer.stamina;
+            var mobilityAfterPass = passer.mobility;
+            foreach (var repeat in passes)
+            {
+                Check("Pending pass excludes all pass types", repeat.Feasible(), false);
+                repeat.Use(2);
+            }
+            Check("Original pass and target preserved", passer.PendingPass == first && first.target == catcher, true);
+            Check("Rejected passes preserve stamina", passer.stamina, staminaAfterPass);
+            Check("Rejected passes preserve mobility", passer.mobility, mobilityAfterPass);
+            passer.RefreshAll();
+            Check("Turn refresh clears queued pass", !passer.isPassing && passer.PendingPass == null, true);
+        }
         Console.WriteLine(failures == 0 ? "\n全部通过 ✔" : $"\n{failures} 项失败 ✘");
         return failures;
     }

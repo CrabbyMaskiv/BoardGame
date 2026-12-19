@@ -28,11 +28,37 @@ python -u learn.py `
 - `--gamma` discounts training returns per command within one match, including both teams' actions. The hybrid default is 1. To compare with run 009, change only `--gamma 1` to `--gamma 0.999` and use a fresh output directory. A reward 1,000 commands away then retains about 37% of its value. Evaluation reports undiscounted returns for comparison across runs.
 - `--n-step 14` counts commands within one match. Each side can issue six actions and one `proceed`, so a shot can receive its result in the same TD target even when both sides use the full allowance. Use `--n-step 1` for a one-step comparison. Hybrid training defaults to 14 and other modes default to 1.
 - `--checkpoint` loads weights and starts a fresh optimizer, replay buffer, and exploration schedule. Omit this line to train from scratch.
+- Add `--restore-learner` to a training checkpoint to restore the target network, Adam moments and cumulative update count as well. The CLI learning rate applies. Replay, current matches, random streams and local step numbering restart. Set the remaining step budget and epsilon schedule explicitly. Use a fresh training seed and set `--eval-seed` to the original first evaluation seed to keep the same evaluation matchups.
 - `--output-dir` must be new. The timestamp gives each run its own directory.
+
+## Choosing the network
+
+For a fresh comparison, omit `--checkpoint` and use separate output directories. Keep the seeds, Kernel build, setup, training schedule, and evaluation settings identical. With a checkpoint, the trainer reads its architecture and rejects a conflicting explicit choice.
+
+With the optional clock, phase budget, urgency, and basket features enabled, all networks accept 2,799 state values and 106 action values.
+
+| Training option | Player encoding | Q head hidden widths | Trainable parameters |
+| --- | --- | --- | ---: |
+| `--architecture mlp` (default) | Flat state and action | 256, 128 | 776,961 |
+| `--architecture shared` | Shared player and matchup layers | 256, 128 | 336,801 |
+| `--architecture roles` | Two shared layers and two layers specific to offense or defense | 256, 128, 128 | 436,001 |
+
+### Player encoders
+
+- The `shared` model uses the same 258 to 128 projection for each occupied player slot. A second shared layer combines that result with the assigned opponent's first projection, producing 128 values.
+- The `roles` model first maps every player through 258 → 128 → 128. Team possession determines which independent 257 → 128 → 128 branch runs, including during defensive actions. Each hidden layer uses ReLU.
+- An attacker receives their own features, the mean features of assigned defenders, and the assigned defender count divided by five. This count includes distant defenders. A defender receives their own features, the assigned attacker's features, and an assignment flag. Missing assignments contribute zeros. Only links from the current defense to the current offense count.
+- The scoring head receives six 128-value vectors for the actor, action target, ball handler, pending pass receiver, own team mean, and opposing team mean. Absent roles contribute zeros. Each team mean includes all present players on that side.
+- The game context and action each contribute 64 values. Player indices select embeddings. Defensive focus choices are paired with their defenders before averaging. Reordering players and all corresponding references preserves scores up to floating-point rounding.
+- Both player models map 896 inputs to one Q value with the hidden widths shown above. Both use mean pooling without attention or max pooling.
 
 ## CPU throughput
 
-With `--env-workers 4`, the trainer gathers each group of matches in slot order, draws exploration decisions in that order and scores the remaining decisions in one batch. The first linear layer projects each state once and adds the projection of each candidate action. This also accelerates Double DQN target selection at both horizons. Existing checkpoints load without conversion. Floating-point rounding can change close action rankings and subsequent trajectories.
+For the accelerated 5v5 trainer, use `--architecture roles --fast-training --n-step 14 --one-step-weight 0.3`. Remove any previous `--torch-threads 1` override. The preset uses four trainer threads and one sampled TD horizon per replay row. Its default horizon is 14 with a one-step probability of 0.3. Override these settings independently with `--torch-threads N`, `--sample-td` or `--no-sample-td`.
+
+Grouped candidate scoring always reuses projections, including when loading older checkpoints. For `shared` and `roles`, the Q head projects shared features once per state and actor and target features once per player before gathering candidates. The bias is added once. The network weights and input format stay unchanged.
+
+With `--env-workers 4`, the trainer gathers each group of matches in slot order, draws exploration decisions in that order and scores the remaining decisions in one batch. The MLP projects each state once in its first linear layer. The shared model computes the player embeddings, team means, and game context once per state across all candidate actions. Both paths also apply to Double DQN target selection at both horizons. Floating-point rounding can change close action rankings and subsequent trajectories.
 
 `--eval-workers` defaults to `--env-workers` and is capped at the number of evaluation games. Each evaluation process runs one Kernel match at a time with one PyTorch thread. The trainer reuses the pool at later checkpoints, waits for all games before updating weights and writes results in seed and seat order. Use `--eval-workers 1` for serial evaluation or lower memory use. Evaluation workers stay resident between checkpoints.
 
@@ -44,10 +70,11 @@ Rebuild the Kernel before using the estimator. The following settings work indep
 - `--shot-potential 0.02 --shot-neutral-points 0.9` gives the offense `0.02 * (expected_points - 0.9)` while a shot is pending. The estimate changes with the defense and clears on resolution. It equals the current make probability times two or three, excluding free throws and rebounds. The default threshold corresponds to 45% on twos and 30% on threes.
 - `--include-shot-estimates` enables the Kernel's `include_shot_estimates` option independently. A positive shot weight enables it automatically. A pending shooter's `shot_estimate` reports shot difficulty, the shooting modifier, unblocked make probability, block probability, field goal probability, point value and expected points. The Kernel evaluates the current defense without rolling dice or predicting future commands.
 - `--n-step 14 --one-step-weight 0.3` combines 30% one-step and 70% multi-step smooth L1 losses for each replay batch. Both horizons use their own signed Double DQN bootstrap. A weight of one uses only the short loss. Set `--n-step 1` for immediate replay insertion in a purely one-step run.
+- With `--sample-td`, each replay row independently draws one horizon. The selected transition supplies the signed reward, shaping, actual discount length, next actions, side change and terminal flags. The batch mean estimates the same weighted loss with extra sampling variance. Counts in `td_horizon_draws` track the selected branches, including shorter multi-step tails at episode boundaries. Update logs report each branch's mean loss only when sampled. Target diagnostics use the chosen horizon. The horizon RNG is separate from exploration and replay sampling.
 
 For each command the trainer adds `gamma * next_potential - current_potential` from the acting team's perspective. Both potentials reverse sign for the defense. They end at zero on game completion and timed match truncations. A training budget cutoff keeps the bootstrap state. A transient shot potential cancels within a multi-step return spanning both submission and resolution, so the short loss provides a separate learning signal.
 
-Episode logs include `position_shaping_abs_sum` and `shot_shaping_abs_sum`, the sums of absolute per-command changes after discounting. Mixed updates log `one_step_loss` and `n_step_loss` separately. The reported target mean and absolute TD error use the weighted target for diagnostics. Scoring replay still selects actual score changes only.
+Episode logs include `position_shaping_abs_sum` and `shot_shaping_abs_sum`, the sums of absolute per-command changes after discounting. Mixed updates log `one_step_loss` and `n_step_loss` separately. When computing both horizons for every row, the reported target mean and absolute TD error use the weighted target for diagnostics. Scoring replay still selects actual score changes only.
 
 ## Scoring and terminal replay
 
@@ -66,6 +93,25 @@ Each point scored earns **+0.02** and each point conceded earns **−0.02**, inc
 An 11–10 win at 300 seconds earns **+1.27**. A 10–0 lead at timeout earns **+0.20** and counts as a truncation.
 
 ## Check results
+
+Use `--match-logs` to save a pair of files per game. Self-play uses `matches/training/`. Evaluation uses `matches/evaluation/before/`, `matches/evaluation/step_0020000/` and so on, ending in `matches/evaluation/after/`. Game numbers start at zero in each directory and match the episode number or evaluation array index. Use `learner_side` to select the evaluated team. In self-play both teams use the training policy.
+
+- `game_000000.json` contains rosters, possessions started, action counts by role, scoring events, shot clock violations, shooting totals and individual shot results. Side arrays use A then B. Exclude `budget_cutoff` games when calculating completion rates. A missing summary can indicate an interrupted game.
+- `game_000000.jsonl.gz` contains one JSON object per command. The first row includes the initial court. Each row includes the action and parameters, Kernel output and events, and the resulting court. Group by the **preceding** snapshot's `seconds` to inspect a round. Training rows also record the global step, epsilon and acting team's immediate rewards before and after shaping.
+
+Shot results use the Kernel's shot resolution messages. Pending shots canceled before resolution are excluded. Attempts include blocks and shooting fouls, even on a miss. Free throws affect the score separately. Distance and any available shot estimate come from the observation just before resolution. Use `--include-shot-estimates` if the shot potential is off. The logs are for analysis and omit parts of the full game state.
+
+Read a single game in Python from the run directory.
+
+```python
+import gzip
+import json
+
+with gzip.open('matches/evaluation/after/game_000000.jsonl.gz', 'rt', encoding='utf-8') as stream:
+    for row in map(json.loads, stream):
+        if 'resolved_shot' in row:
+            print(row['step'], row['resolved_shot'])
+```
 
 Compare `evaluation_before.json`, each intermediate `evaluation_step_*.json`, and `evaluation_after.json` for wins, losses, truncations, and mean net score. Training pauses at each checkpoint to play a fixed random opponent on the same four seeds, swapping A/B seats for eight games. The final checkpoint is evaluated once. Set `--eval-games 0` to disable evaluation. `episode_return` includes scoring and the outcome bonus. `terminal_reward` records the bonus alone.
 

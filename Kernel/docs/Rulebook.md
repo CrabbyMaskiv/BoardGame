@@ -113,7 +113,9 @@ Resolve a declared shot after the defensive phase. The shooter makes a shooting 
 - Add 20 difficulty if the shooter is between the basket and the baseline and the backboard obstructs the shot.
 - Apply −2 to the check if the shooter has a speed marker, and −1 for each defender guarding the shooter within 8 feet.
 
-Each defender attempting a block contests Reach vs. the shooter's Reach. The defender takes no distance penalty within 3 feet. Beyond that, apply −1 per additional 3 feet or fraction thereof (−1 at 3.1–6 feet and −2 at 6.1–9 feet).
+A field-goal check that falls short of the difficulty by **14 or more** is an airball. The defense gains possession immediately, even if a defender committed a shooting foul. Skip free throws and the rebound. An ordinary miss still allows a rebound unless a foul leads to free throws.
+
+The defender must be within **8 feet** of their assigned opponent to declare a block and within 8 feet of the assigned shooter at resolution. Each eligible blocker contests Reach vs. the shooter's Reach. Apply no distance penalty within 3 feet, −1 beyond 3 through 6 feet, and −2 beyond 6 through 8 feet.
 
 | Defender's result | Effect |
 | --- | --- |
@@ -136,7 +138,7 @@ Resolve a declared pass after the defensive phase. Each defender in the passing 
 - Ordinary success deflects the pass and gives the receiver 1 imbalance per successful defender.
 - Failure leaves the pass unchanged.
 
-Passing costs 1 AP and no stamina.
+Passing costs 1 AP and no stamina. A player with a pending pass cannot change its target or submit another pass, including a special pass, until the turn resolves.
 
 #### 4.3.4. Fighting for position and boxing out
 
@@ -146,7 +148,7 @@ The mover spends 2 stamina and the player holding position spends 1.
 
 #### 4.3.5. Rebounding
 
-Resolve a rebound **immediately** after a missed shot. All players near the basket contest rebounding. The highest total wins the ball. Apply −1 for each player between the contestant and the landing spot, and −1 per 3 feet from the basket. Each participant spends 1 stamina.
+Resolve a rebound **immediately** after a live miss or a missed final free throw. Airballs and critical blocks end the possession without a rebound. All players near the basket contest rebounding. The highest total wins the ball. Apply −1 for each player between the contestant and the landing spot, and −1 per 3 feet from the basket. Each participant spends 1 stamina.
 
 #### 4.3.6. Off-ball defense
 
@@ -236,7 +238,7 @@ During the offensive phase, when an off-ball player passes near an assigned defe
 
 **Shooter**
 
-- **Rhythm Shot.** Spend 2 AP for +1 Shooting this turn.
+- **Rhythm Shot.** Spend 2 AP and 1 stamina to gain +1 on the shot roll. You may use this skill repeatedly in one turn. All bonuses stack and expire together at the end of the turn, even if you never shoot.
 
 **Versatile defender**
 
@@ -326,7 +328,7 @@ During the offensive phase, when an off-ball player passes near an assigned defe
 **Rebounder**
 
 - **Offensive Rebound Master (passive).** Gain +2 Reach when contesting an offensive rebound.
-- **Crash the Boards.** Only after a teammate declares a shot, spend 1 stamina to move up to 5 feet and gain a speed marker.
+- **Crash the Boards.** Once per player per turn, after a teammate declares a shot, spend 1 stamina to move up to 5 feet and gain a speed marker. The skill refreshes after the defensive phase resolves.
 - **Elite Box Out (passive).** With the Box Out focus active, gain +1 Strength in contests for position.
 
 **Pick-and-roll finisher**

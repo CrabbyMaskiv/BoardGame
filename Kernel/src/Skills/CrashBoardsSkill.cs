@@ -13,6 +13,7 @@ public class CrashBoardsSkill : ISkill
     public const float MaxDistance = 5f;
 
     private readonly Player _player;
+    private bool _usedThisTurn;
 
     public float BaseMobilityCost { get; } = 0f; // 规则书只写消耗1体力
     public Attribute<float> MobilityCost { get; }
@@ -33,6 +34,11 @@ public class CrashBoardsSkill : ISkill
 
     public bool Feasible()
     {
+        if (_usedThisTurn)
+        {
+            LastFailReason = _player.name + " already crashed the boards this turn";
+            return false;
+        }
         bool teammateShooting = false;
         foreach (var teammate in MatchManager.Instance.Players[_player.side])
         {
@@ -80,6 +86,7 @@ public class CrashBoardsSkill : ISkill
             angle = MathF.Atan2(diff.y, diff.x);
         }
 
+        _usedThisTurn = true;
         _player.SpendStamina(1);
 
         Vector newPos = _player.transform.position + Vector.FromAngle(angle) * dist;
@@ -91,5 +98,5 @@ public class CrashBoardsSkill : ISkill
         Console.WriteLine($"{_player.name} crashes the boards, moves {dist:F1} ft and gains a speed-up marker");
     }
 
-    public void Refresh() { }
+    public void Refresh() => _usedThisTurn = false;
 }

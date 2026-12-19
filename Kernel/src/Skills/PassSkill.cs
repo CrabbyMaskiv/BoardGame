@@ -41,6 +41,11 @@ public class PassSkill : ISkill
             LastFailReason = _player.name + " does not have the ball";
             return false;
         }
+        if (_player.isPassing)
+        {
+            LastFailReason = _player.name + " already has a queued pass";
+            return false;
+        }
         if(_player.isShooting)
         {
             LastFailReason = _player.name + " cannot pass while shooting";

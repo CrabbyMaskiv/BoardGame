@@ -286,10 +286,12 @@ def choose_indices(model, observations, rng, epsilons):
 
 class DoubleDQN:
     def __init__(self, model, *, gamma=0.99, learning_rate=1e-4, target_interval=250, gradient_clip=10,
-                 terminal_on_truncation=False, one_step_weight=0.0):
+                 terminal_on_truncation=False, one_step_weight=0.0, horizon_seed=None):
         if not 0 <= one_step_weight <= 1:
             raise ValueError('One-step weight must be in [0, 1]')
         self.one_step_weight = one_step_weight
+        self.horizon_rng = random.Random(horizon_seed) if horizon_seed is not None else None
+        self.short_draws = self.long_draws = 0
         if not 0 <= gamma <= 1 or learning_rate <= 0 or target_interval < 1 or gradient_clip <= 0:
             raise ValueError('Invalid learner hyperparameters')
         self.online = model.train()
@@ -332,6 +334,24 @@ class DoubleDQN:
         discounts = torch.tensor([self.gamma ** t.steps for t in batch], dtype=torch.float32, device=device)
         return td_targets(rewards, self.next_values(batch), same, done, discounts).detach()
 
+    def _sampled_loss(self, predicted, batch, metrics):
+        # Select a whole transition so the sign, terminal flag, reward, and bootstrap all agree.
+        short = [self.horizon_rng.random() < self.one_step_weight for _ in batch]
+        selected = [(row.one_step or row) if use_short else row for row, use_short in zip(batch, short)]
+        targets = self.targets(selected)
+        losses = nn.functional.smooth_l1_loss(predicted, targets, reduction='none')
+        count = sum(short)
+        self.short_draws += count
+        self.long_draws += len(batch) - count
+        metrics.update(one_step_draws=count, n_step_draws=len(batch) - count)
+        mask = torch.as_tensor(short, device=predicted.device)
+        if count:
+            metrics['one_step_loss'] = float(losses.detach()[mask].mean())
+        if count < len(batch):
+            metrics['n_step_loss'] = float(losses.detach()[~mask].mean())
+        # Sampling already weights the losses. Each row contributes exactly once.
+        return targets, losses.mean()
+
     def update(self, batch):
         device = next(self.online.parameters()).device
         states = torch.from_numpy(np.stack([t.state for t in batch])).to(device)
@@ -339,13 +359,15 @@ class DoubleDQN:
         predicted = self.online(states, actions)
         weight = self.one_step_weight
         metrics = {}
-        if weight < 1:
+        if weight and any(t.steps > 1 and t.one_step is None for t in batch):
+            raise ValueError('Mixed TD requires the original one-step transitions')
+        if self.horizon_rng is not None:
+            targets, loss = self._sampled_loss(predicted, batch, metrics)
+        elif weight < 1:
             targets = self.targets(batch)
             loss = nn.functional.smooth_l1_loss(predicted, targets)
             metrics['n_step_loss'] = float(loss.detach())
-        if weight:
-            if any(t.steps > 1 and t.one_step is None for t in batch):
-                raise ValueError('Mixed TD requires the original one-step transitions')
+        if weight and self.horizon_rng is None:
             short_targets = self.targets([t.one_step or t for t in batch])
             short_loss = nn.functional.smooth_l1_loss(predicted, short_targets)
             metrics['one_step_loss'] = float(short_loss.detach())

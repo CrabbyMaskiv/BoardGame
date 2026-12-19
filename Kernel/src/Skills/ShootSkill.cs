@@ -7,6 +7,7 @@ namespace BoardGame;
 public struct ShootResult
 {
     public bool made;
+    public bool airball;
     public Player blocker, fouler;
 }
 
@@ -23,6 +24,7 @@ public struct ShotDefenseResult
 /// </summary>
 public class ShootSkill : ISkill
 {
+    private const int AirballMargin = 14;
     /// <summary>封盖拼点检定阶段</summary>
     public const string PhaseBlockContest = "BlockContest";
     /// <summary>和投篮难度比较的命中检定阶段</summary>
@@ -167,12 +169,16 @@ public class ShootSkill : ISkill
         var defenseResult = ResolveDefense();
 
         bool made = false;
+        bool airball = false;
 
         if (defenseResult.blocker == null)
         {
             // ── 场景2：命中难度检定（以 PhaseShotRoll 为 message 求值）────────
             int difficulty = MatchManager.Instance.GetShotDifficulty(_player);
-            made = _player.Check(EAbility.Shooting, difficulty, PhaseShotRoll);
+            var roll = _player.DiceValueD20(EAbility.Shooting, PhaseShotRoll);
+            int margin = roll.GetModifiedValue(PhaseShotRoll) - difficulty;
+            made = margin >= 0;
+            airball = margin <= -AirballMargin;
         }
 
         foreach (var mod in defenseResult.blockModifiers)
@@ -182,6 +188,13 @@ public class ShootSkill : ISkill
 
         // 注意：外部技能通过 AttachModifier 挂上的 ContextualAttributeModifier，
         // 其生命周期由各技能自己的 Refresh() 负责 Remove（谁挂谁清理）。
+
+        if (airball)
+        {
+            Console.WriteLine($"{_player.name} shoots an airball. Possession changes immediately");
+            _player.OnShotResolved.Invoke(false);
+            return new ShootResult { airball = true };
+        }
 
         if (defenseResult.blocker != null)
         {
@@ -200,7 +213,7 @@ public class ShootSkill : ISkill
         }
         else
         {
-            Console.WriteLine($"{_player.name} misses, resolving rebound");
+            Console.WriteLine($"{_player.name} misses");
         }
 
         _player.OnShotResolved.Invoke(made);
