@@ -120,3 +120,32 @@ Compare `evaluation_before.json`, each intermediate `evaluation_step_*.json`, an
 Use `metrics.jsonl` to follow training and `summary.json` to check completion. `manifest.json` records the run settings. The trainer saves weights every 20,000 steps and writes the final weights to `latest.pt`.
 
 `nonzero_reward_transitions` counts commands with raw reward. `nonzero_training_reward_transitions` includes shaping. Divide `nonzero_replay_returns` by `replay_rows_added` for coverage of accumulated training rewards before bootstrapping. Discounting can produce small nonzero changes even at unchanged positions. Each example uses its starting team's perspective, including when a defender's `proceed` resolves a basket.
+## Historical opponents
+
+Seed once from the two experiments whose gameplay and roster hashes match the current rules.
+From Training run:
+
+```powershell
+python -B opponents.py artifacts/learning/5v5-random-setup-027-roles artifacts/learning/5v5-random-setup-028-roles
+```
+
+Rank trained snapshots by mean episode return, then net score, on the shared paired
+evaluation games. Skip duplicate weights and zero-update warmups. These are historical
+scores against the random opponent. Older weights run in the current court frame.
+The five frozen copies and SQLite ratings live outside individual experiments in
+`artifacts/opponents`. Initialization refuses to overwrite a pool. To start another,
+use `--pool PATH` for initialization and `--history-pool PATH` in learn.py.
+
+With the default pool installed, fully featured 5v5 roles training samples a historical
+game with probability 0.20 on every reset. Set `--history-rate 0` for pure self-play,
+or specify a positive rate to require a compatible pool. Other presets without an
+explicit pool retain pure self-play. One randomly assigned seat uses frozen greedy
+actions for the entire game. The learner keeps epsilon exploration and stores both
+sides in acting-side replay. Evaluation still uses the fixed random opponent.
+
+Following [OpenAI Five, equation 14](https://arxiv.org/pdf/1912.06680#page=59),
+start all qualities at zero and draw i from softmax(q). On a learner win subtract
+0.01 / (N p_i) from q_i using the conditional probability at draw time. Historical
+wins, ties, timeouts and budget cutoffs leave quality unchanged. Membership stays
+fixed across runs. Episode records save the opponent, learner side, draw probability
+and outcome. The manifest and summary record starting and ending distributions.

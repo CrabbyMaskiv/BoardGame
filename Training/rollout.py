@@ -11,6 +11,7 @@ import numpy as np
 from encoder import _to_basket, encode_observation_state, observation_options
 from environment import GameEnvironment
 from match_report import MatchLog
+from opponents import Matchup
 from learning import Transition, choose_index, choose_indices, encode_candidates
 
 
@@ -72,6 +73,7 @@ class Episode:
     encoded: tuple
     rosters: list
     log: MatchLog | None = None
+    matchup: Matchup | None = None
     reward_a: float = 0
     score_events: int = 0
     forced_proceeds: int = 0
@@ -107,7 +109,7 @@ def score_shaping(before, after, acting_side, finished, scale):
     return scale * (next_margin - previous_margin)
 
 
-def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng, setup=None):
+def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng, setup=None, history=None):
     """Step environments concurrently and ingest results in fixed slot order."""
     workers = min(args.env_workers, args.steps)
     features = observation_options(model)
@@ -135,18 +137,34 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
                     next_episode += 1
             for slot, number, result in resets:
                 obs, rosters = result.result() if pool else result
-                slots[slot] = Episode(number, obs, encode(obs), rosters)
+                matchup = history.draw() if history else None
+                slots[slot] = Episode(number, obs, encode(obs), rosters, matchup=matchup)
                 if logs:
                     slots[slot].log = logs[slot].enter_context(MatchLog(
-                        args.output_dir/'matches'/'training', obs, number, args.seed + number, rosters))
+                        args.output_dir/'matches'/'training', obs, number, args.seed + number, rosters,
+                        learner_side=matchup.learner_side if matchup else None))
 
             observations = [game.encoded for game in slots[:batch_size]]
             epsilons = [args.epsilon_start + (args.epsilon_end - args.epsilon_start) * min(
                 1, (start + slot) / max(1, args.epsilon_decay_steps - 1)) for slot in range(batch_size)]
-            if batch_size == 1:
-                indices = [choose_index(model, *observations[0], behavior_rng, epsilons[0])]
-            else:
-                indices = choose_indices(model, observations, behavior_rng, epsilons)
+            # Freeze the opposing seat for the whole game. Both seats feed zero-sum replay.
+            groups = {}
+            for slot, game in enumerate(slots[:batch_size]):
+                policy = model
+                if game.matchup and game.observation['decision_side'] != game.matchup.learner_side:
+                    policy = history.models[game.matchup.name]
+                    epsilons[slot] = 0.
+                groups.setdefault(policy, []).append(slot)
+            indices = [None] * batch_size
+            for policy, seats in groups.items():
+                if len(seats) == 1:
+                    i = seats[0]
+                    indices[i] = choose_index(policy, *observations[i], behavior_rng, epsilons[i])
+                else:
+                    choices = choose_indices(policy, [observations[i] for i in seats], behavior_rng,
+                                             [epsilons[i] for i in seats])
+                    for i, choice in zip(seats, choices, strict=True):
+                        indices[i] = choice
             pending = []
             for slot, (epsilon, index) in enumerate(zip(epsilons, indices)):
                 action = observations[slot][1][index]
@@ -205,6 +223,10 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
                         'budget_cutoff': not finished, 'score_events': game.score_events, 'action_counts': dict(game.actions)}
                     if config.get('randomize_setup'):
                         report['rosters'] = game.rosters
+                    if game.matchup:
+                        report.update(opponent=game.matchup.name, learner_side=game.matchup.learner_side,
+                                      opponent_probability=game.matchup.probability,
+                                      learner_result=history.finish(game.matchup, after, terminated))
                     slots[slot] = None
                 else:
                     game.observation, game.encoded = next_obs, next_encoded

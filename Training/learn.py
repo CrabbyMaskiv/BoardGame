@@ -20,6 +20,7 @@ from match_report import MatchLog
 from learning import (DoubleDQN, MultiStepReturns, ReplayBuffer, ScoringReplay, TerminalReplay,
                       encode_candidates, choose_index, sample_batch)
 from model import NETWORKS, create_model, load_model, checkpoint_metadata
+from opponents import DEFAULT_POOL, DATABASE, OpponentPool
 from rollout import HYBRID_POINT_VALUE, HYBRID_WIN_BONUS, collect_transitions, hybrid_reward, match_config
 from train import choose_action as random_action
 
@@ -110,6 +111,8 @@ def _train(argv, resources):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=Path(__file__).with_name('examples') / 'race_to_11_config.json')
     parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--history-pool', type=Path, help='Persistent opponent directory')
+    parser.add_argument('--history-rate', type=float, help='Historical episode probability (0 disables)')
     parser.add_argument('--steps', type=int, default=12000)
     parser.add_argument('--seed', type=int, default=20261121)
     parser.add_argument('--model-seed', type=int, default=0)
@@ -303,6 +306,18 @@ def _train(argv, resources):
     if args.architecture and model.architecture != NETWORKS[args.architecture].architecture:
         parser.error('Requested architecture does not match checkpoint')
     args.architecture = next(name for name, cls in NETWORKS.items() if model.architecture == cls.architecture)
+    if args.history_rate is None:
+        eligible = (args.architecture == 'roles' and model.uses_basket_relative
+                    and model.uses_shot_clock_urgency and model.uses_phase_budget and model.uses_match_clock
+                    and [len(t) for t in config['rosters']] == [5, 5])
+        args.history_rate = .2 if args.history_pool or (eligible and (DEFAULT_POOL / DATABASE).exists()) else 0.
+    if not 0 <= args.history_rate <= 1:
+        parser.error('--history-rate must be between 0 and 1')
+    history = None
+    if args.history_rate:
+        args.history_pool = (args.history_pool or DEFAULT_POOL).resolve()
+        history = OpponentPool(args.history_pool, args.history_rate, args.seed + 15, encoder, model)
+        print(f'Historical opponents: {len(history.models)} frozen models, {args.history_rate:.0%} of episodes')
     if model.uses_match_clock != timed_match:
         parser.error('Checkpoint match-clock inputs do not match this training config')
     if model.uses_phase_budget != uses_phase_budget:
@@ -363,6 +378,8 @@ def _train(argv, resources):
                 'environment': config, 'model': checkpoint_metadata(encoder, model), 'torch': str(torch.__version__),
                 'python': platform.python_version(), 'device': 'cpu',
                 'source_sha256': {str(p.resolve()): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}}
+    if history:
+        manifest['initial_opponent_probabilities'] = history.probabilities()
     (args.output_dir/'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     save_checkpoint(args.output_dir/'initial.pt', learner, encoder, 0, manifest)
     started = time.monotonic()
@@ -402,7 +419,8 @@ def _train(argv, resources):
 
     latest_update, status = None, 'running'
     try:
-        transitions = collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng, setup=setup)
+        transitions = collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng,
+                                          setup=setup, history=history)
         with (args.output_dir/'metrics.jsonl').open('x', encoding='utf-8') as metrics, closing(transitions):
             for step, epsilon, episode, transition, scored, report in transitions:
                 rows = returns.observe(episode, transition, episode_ended=report is not None)
@@ -456,6 +474,8 @@ def _train(argv, resources):
                    'elapsed_seconds':time.monotonic()-started,
                    'last_update':latest_update}
         summary.update(replay_metrics())
+        if history:
+            summary['opponent_probabilities'] = history.probabilities()
         (args.output_dir/'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
     if args.eval_games:
         evaluate_weights('after')
