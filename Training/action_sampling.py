@@ -22,16 +22,19 @@ def playable_templates(observation):
         # A five-foot spin must land within five feet, so cos(offset) >= distance/10.
         # Leave a small margin for the kernel's single-precision arithmetic.
         half_width = math.acos(distance / 10) * 0.999 if distance else math.pi
-        yield template, (math.atan2(dy, dx), half_width)
+        bearing = math.atan2(dy, dx) if distance else actor['side'] * math.pi
+        yield template, (bearing, half_width)
 
 
-def sample_continuous(spec, rng, spin_arc=None):
+def sample_continuous(spec, rng, spin_arc=None, *, attack_left=False):
     if spin_arc is not None and spec['name'] == 'angle':
         bearing, half_width = spin_arc
         return (bearing + rng.uniform(-half_width, half_width)) % math.tau
     low, high = spec['min'], spec['max']
     if spec['name'] == 'angle' and low == 0 and high >= math.tau and spec['min_inclusive']:
         # Kernel templates round 2*pi to 6.2832. Sample one complete turn without duplicating zero.
-        return math.tau * rng.random()
+        # Draw in the model's frame and return a world angle. Spin arcs above are already in world space.
+        angle = math.tau * rng.random()
+        return (angle + math.pi) % math.tau if attack_left else angle
     # Keep the existing margin for bounded distances, curvatures and open endpoints.
     return low + (high - low) * rng.uniform(0.1, 0.9)

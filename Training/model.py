@@ -2,7 +2,7 @@
 import torch
 from torch import nn
 
-from encoder import (BASKET_RELATIVE_FEATURES, MATCH_CLOCK_FEATURES, PHASE_BUDGET_FEATURE,
+from encoder import (BASKET_RELATIVE_FEATURES, COURT_FRAME, MATCH_CLOCK_FEATURES, PHASE_BUDGET_FEATURE,
                      SHOT_CLOCK_URGENCY_FEATURE, PLAYER_FEATURES, GLOBAL_FEATURES, Encoder)
 
 
@@ -241,6 +241,7 @@ def checkpoint_metadata(encoder, model=None):
         'action_dim': model.ACTION_DIM if model is not None else QNetwork.ACTION_DIM,
         'hidden_dims': list(model.HIDDEN_DIMS if model is not None else QNetwork.HIDDEN_DIMS),
         'encoding_version': encoder.vocabulary['encoding_version'],
+        'court_frame': COURT_FRAME,
         'vocabulary_sha256': encoder.fingerprint,
     }
     if uses_match_clock:
@@ -269,7 +270,8 @@ def load_model(path, encoder, *, add_phase_budget=False, add_shot_clock_urgency=
                          uses_phase_budget='phase_budget_feature' in metadata,
                          uses_shot_clock_urgency='shot_clock_urgency_feature' in metadata,
                          uses_basket_relative='basket_relative_features' in metadata)
-    if metadata != checkpoint_metadata(encoder, model):
+    # Pre-rotation checkpoints have the same tensor layout. Reuse their weights unchanged.
+    if {'court_frame': COURT_FRAME, **metadata} != checkpoint_metadata(encoder, model):
         raise ValueError('Checkpoint architecture or encoder vocabulary/version mismatch')
     model.load_state_dict(checkpoint['state_dict'], strict=True)
     if ((add_phase_budget and not model.uses_phase_budget)

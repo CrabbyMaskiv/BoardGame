@@ -38,11 +38,13 @@ def _init_eval_worker():
     torch.use_deterministic_algorithms(True)
 
 
-def _evaluate_game(game, *, model, encoder, config, max_steps, seed, samples, hybrid, log_dir=None):
+def _evaluate_game(game, *, model, encoder, config, max_steps, seed, samples, hybrid, log_dir=None, setup=None):
     features = observation_options(model)
     with GameEnvironment() as env, ExitStack() as logs:
         learner_side = game % 2
         episode_seed = seed + game // 2
+        if setup is not None:
+            env.setup_policy = setup.for_game(episode_seed)
         game_config = match_config(config, episode_seed, swap=learner_side == 1)
         if max_steps is not None:
             game_config['max_steps'] = max_steps
@@ -85,10 +87,11 @@ def _evaluate_game(game, *, model, encoder, config, max_steps, seed, samples, hy
                 return row
 
 
-def evaluate(model, encoder, config, *, games, max_steps, seed, samples, hybrid=False, pool=None, log_dir=None):
+def evaluate(model, encoder, config, *, games, max_steps, seed, samples, hybrid=False, pool=None, log_dir=None,
+             setup=None):
     """Evaluate a frozen policy in seed and seat order, regardless of completion order."""
     play = partial(_evaluate_game, model=model, encoder=encoder, config=config, max_steps=max_steps,
-                   seed=seed, samples=samples, hybrid=hybrid, log_dir=log_dir)
+                   seed=seed, samples=samples, hybrid=hybrid, log_dir=log_dir, setup=setup)
     rows = list(pool.map(play, range(games)) if pool else map(play, range(games)))
     win_times = [r['match_seconds'] for r in rows if r['win']]
     return {'games': rows, 'wins': len(win_times), 'losses': sum(r['loss'] for r in rows),
@@ -169,6 +172,9 @@ def _train(argv, resources):
     parser.add_argument('--torch-threads', type=int)
     parser.add_argument('--eval-workers', type=int, help='Parallel evaluation games (defaults to env-workers)')
     parser.add_argument('--env-workers', type=int, default=1, help='Concurrent Kernel matches during training')
+    parser.add_argument('--setup-defense', type=Path, help='Frozen 5v5 post-setup value checkpoint')
+    parser.add_argument('--setup-offense', type=Path, help='Optional frozen offensive proposal checkpoint')
+    parser.add_argument('--setup-rounds', type=int, default=0, help='Alternating ascent and defensive response rounds')
     parser.add_argument('--randomize-setup', action='store_true',
                         help='Redraft both teams and randomize half-court positions and matchups by episode seed')
     parser.add_argument('--timeout-score-pace-reward', action='store_true',
@@ -233,6 +239,10 @@ def _train(argv, resources):
         config['include_shot_estimates'] = True
     if 'rosters' not in config:
         parser.error('Training config must explicitly specify rosters')
+    if (args.setup_offense or args.setup_rounds) and not args.setup_defense:
+        parser.error('Learned setup needs --setup-defense')
+    if args.setup_defense and (args.setup_rounds < 0 or [len(t) for t in config['rosters']] != [5, 5]):
+        parser.error('Learned setup requires 5v5 and nonnegative --setup-rounds')
     if args.randomize_setup:
         config['randomize_setup'] = True
     if config.get('randomize_setup'):
@@ -277,6 +287,11 @@ def _train(argv, resources):
     torch.set_num_threads(args.torch_threads)
     torch.use_deterministic_algorithms(True)
     torch.manual_seed(args.model_seed)
+    setup = None
+    if args.setup_defense:
+        from formation import FormationPolicy
+        with torch.random.fork_rng(devices=[]):
+            setup = FormationPolicy(args.setup_defense, args.setup_offense, args.setup_rounds)
     encoder = Encoder()
     if args.checkpoint:
         model = load_model(args.checkpoint, encoder, add_phase_budget=uses_phase_budget,
@@ -320,6 +335,7 @@ def _train(argv, resources):
     kernel = Path(__file__).resolve().parent.parent / 'Kernel'
     sources = list(Path(__file__).parent.glob('*.py')) + list((kernel/'src').rglob('*.cs'))
     sources += [Path(__file__).with_name('vocabulary.json'), kernel/'bin/Debug/net8.0-windows/BoardGame.dll']
+    sources += [p for p in (args.setup_defense, args.setup_offense) if p]
     for roster in config['rosters']:
         sources += [kernel/path for path in roster if path]
     reward_spec = 'delta_score_own - delta_score_opponent' if half_life is None else {
@@ -362,7 +378,7 @@ def _train(argv, resources):
     def evaluate_weights(label):
         print(f'Evaluating {label} against the fixed random opponent...', flush=True)
         result = evaluate(model, encoder, config, games=args.eval_games, max_steps=args.eval_max_steps,
-                          seed=args.eval_seed, samples=args.continuous_samples, hybrid=args.hybrid_reward, pool=pool,
+                          seed=args.eval_seed, samples=args.continuous_samples, hybrid=args.hybrid_reward, pool=pool, setup=setup,
                           log_dir=args.output_dir/'matches'/'evaluation'/label if args.match_logs else None)
         (args.output_dir/f'evaluation_{label}.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
         print(f'Evaluation {label}: {result}', flush=True)
@@ -385,7 +401,7 @@ def _train(argv, resources):
 
     latest_update, status = None, 'running'
     try:
-        transitions = collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng)
+        transitions = collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng, setup=setup)
         with (args.output_dir/'metrics.jsonl').open('x', encoding='utf-8') as metrics, closing(transitions):
             for step, epsilon, episode, transition, scored, report in transitions:
                 rows = returns.observe(episode, transition, episode_ended=report is not None)

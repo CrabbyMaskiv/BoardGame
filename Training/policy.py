@@ -2,7 +2,6 @@
 from itertools import product
 import json
 
-import numpy as np
 import torch
 
 from action_sampling import playable_templates, sample_continuous
@@ -17,6 +16,7 @@ def candidate_actions(observation, rng, continuous_samples=2):
     side = observation['decision_side']
     if side is None:
         raise ValueError('Cannot choose an action after the episode has ended')
+    attack_left = observation['state'].get('current_offense_side') == 1
     actions, seen = [], set()
     for template, spin_arc in playable_templates(observation):
         specs = template['parameters']
@@ -42,7 +42,7 @@ def candidate_actions(observation, rng, continuous_samples=2):
                 params = dict(zip((name for name, _ in discrete), choices))
                 for spec in specs:
                     if spec['kind'] == 'continuous':
-                        params[spec['name']] = sample_continuous(spec, rng, spin_arc)
+                        params[spec['name']] = sample_continuous(spec, rng, spin_arc, attack_left=attack_left)
                 variants = [params.copy()]
                 # Include engine-default variants by omitting trailing optional parameters.
                 for spec in reversed(specs):
@@ -75,8 +75,7 @@ class NeuralPolicy:
         features = observation_options(self.model)
         state_vector = encode_observation_state(observation, self.encoder, **features)
         # Reuse the encoder's validation for every candidate, including target/parameter constraints.
-        action_vectors = np.stack([self.encoder.encode_action(state, feasible, action,
-                                  uses_basket_relative=features['uses_basket_relative']) for action in candidates])
+        action_vectors = self.encoder.encode_actions(state, feasible, candidates, uses_basket_relative=features['uses_basket_relative'])
         device = next(self.model.parameters()).device
         states = torch.from_numpy(state_vector).to(device).unsqueeze(0)
         actions = torch.from_numpy(action_vectors).to(device)

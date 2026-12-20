@@ -8,7 +8,7 @@ import unittest
 import torch
 from torch import nn
 
-from encoder import Encoder, encode_observation_state, observation_options
+from encoder import COURT_FRAME, Encoder, encode_observation_state, observation_options
 from environment import GameEnvironment
 from model import QNetwork, create_model, load_model, save_model
 from policy import NeuralPolicy, candidate_actions
@@ -152,6 +152,22 @@ class ModelTests(unittest.TestCase):
             incompatible.fingerprint = 'changed'
             with self.assertRaisesRegex(ValueError, 'mismatch'):
                 load_model(path, incompatible)
+
+    def test_legacy_court_frame_reuses_weights_and_checks_explicit_frame(self):
+        with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:
+            path = Path(directory) / 'model.pt'
+            model = create_model(5, architecture='roles', uses_basket_relative=True)
+            save_model(path, model, self.encoder)
+            saved = torch.load(path, weights_only=True)
+            self.assertEqual(saved['metadata'].pop('court_frame'), COURT_FRAME)
+            torch.save(saved, path)
+            restored = load_model(path, self.encoder)
+            for key, value in model.state_dict().items():
+                self.assertTrue(torch.equal(value, restored.state_dict()[key]))
+            saved['metadata']['court_frame'] = 'unknown'
+            torch.save(saved, path)
+            with self.assertRaisesRegex(ValueError, 'mismatch'):
+                load_model(path, self.encoder)
 
     def test_phase_budget_warm_start_preserves_existing_scores(self):
         with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:

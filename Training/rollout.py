@@ -90,8 +90,10 @@ def match_config(config, seed, *, swap=False):
     return dict(config, rosters=rosters[::-1] if swap else rosters)
 
 
-def reset_episode(env, config, seed, number):
+def reset_episode(env, config, seed, number, policy=None):
     episode_seed = seed + number
+    if policy is not None:
+        env.setup_policy = policy.for_game(episode_seed)
     setup = match_config(config, episode_seed, swap=number % 2 == 1)
     obs, _ = env.reset(seed=episode_seed, config=setup)
     return obs, setup['rosters']
@@ -105,7 +107,7 @@ def score_shaping(before, after, acting_side, finished, scale):
     return scale * (next_margin - previous_margin)
 
 
-def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng):
+def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng, setup=None):
     """Step environments concurrently and ingest results in fixed slot order."""
     workers = min(args.env_workers, args.steps)
     features = observation_options(model)
@@ -127,7 +129,7 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
             resets = []
             for slot in range(batch_size):
                 if slots[slot] is None:
-                    reset_args = (envs[slot], config, args.seed, next_episode)
+                    reset_args = (envs[slot], config, args.seed, next_episode, setup)
                     result = pool.submit(reset_episode, *reset_args) if pool else reset_episode(*reset_args)
                     resets.append((slot, next_episode, result))
                     next_episode += 1

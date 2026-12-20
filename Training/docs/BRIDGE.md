@@ -50,6 +50,7 @@ Use each environment sequentially from one caller. For parallel collection, crea
 | target_score | 21 | End the task when either team reaches this score. |
 | max_steps | 2000 | Command limit to prevent loops of free actions. |
 | offense_mode | normal | Use normal or fast for new possessions. The opening tip always leads to a normal setup. |
+| learned_setup | false | Use the Python formation callback for 5v5 half-court setups. See [setup training](SETUP.md). |
 
 Relative player paths resolve from Kernel regardless of the configuration file's location. Missing files and unknown configuration fields raise errors.
 By default, `FixedSetupPolicy` handles the jump ball, positioning, and transition assignments. The AI learns decisions during regular play.
@@ -109,8 +110,10 @@ Each event's `type` is the existing GameEvent class name. Its `data` contains fi
 
 ## Wire protocol
 
-Send one JSON request per line and expect one JSON response per line. Start `request_id` at a positive value and increase it strictly. Requests cannot be replayed.
-Initialize only one game per process.
+Send one JSON request per line. Start `request_id` at a positive value and increase it strictly. Requests cannot be replayed.
+Initialize one game per process. A separate sampling process can issue repeated `sample_setup` requests with fresh seeds and rosters, but it cannot advance a game.
+
+By default each request receives one response. With `learned_setup`, an intermediate message containing `setup`, `request_id` and `protocol_version` can arrive during initialization, a step or sampling. Reply immediately on the same stream with the same `request_id` and a `formation` object. The original request then completes. The Python environment handles this exchange. Invalid placements terminate that process.
 
 ```json
 {"request_id":1,"command":"initialize","seed":12345,"config":{"rosters":[[null],[null]]}}
@@ -141,4 +144,4 @@ Integration tests cover console and training parity, seeded replay, process isol
 `PendingPass` retains the unresolved custom skill instance. Standard and custom passes share the same resolution path.
 
 The encoder omits some conditional buff states and pending skill identities, so observations may lack the Markov property.
-The bridge supports neither learned setup nor saved engine restoration or multiple games per process. Training's `learning.py` and `learn.py` provide optimization and experience replay. See [learning design](LEARNING.md).
+The bridge does not restore saved engine state. Training's `learning.py` and `learn.py` provide optimization and experience replay. See [learning design](LEARNING.md).

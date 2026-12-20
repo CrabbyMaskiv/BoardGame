@@ -8,6 +8,14 @@ from pathlib import Path
 import numpy as np
 from focus_plan import current_plan, validate_plan, FOCI
 
+COURT_FRAME = 'offense_positive_x_v1'
+
+
+def _court_sign(state):
+    """Rotate both teams together, including when the defense is choosing an action."""
+    return 1 if state['current_offense_side'] == 0 else -1
+
+
 PLAYER_FEATURES = [
     'x/46', 'y/25', 'direction_sin', 'direction_cos', 'mobility/5',
     'max_mobility/5', 'stamina/100', 'stamina_max/100', 'stamina_fraction',
@@ -25,7 +33,7 @@ BASKET_RELATIVE_FEATURES = ('attacked_basket_distance/92', 'sin(angle-bearing)',
 
 def _to_basket(state, player):
     # MatchManager.GetBasketPosition uses the same attacking basket for both teams.
-    basket_x = 40.75 if state['current_offense_side'] == 0 else -40.75
+    basket_x = 40.75 * _court_sign(state)
     position = player['position']
     return basket_x - position['x'], -position['y']
 
@@ -92,6 +100,7 @@ class Encoder:
     def encode(self, state, feasible):
         self._check_bundle(state, feasible)
         own = state['current_turn_side']
+        sign = _court_sign(state)
         n, k, b, a = self.n, len(self.skill_ids), len(self.buff_ids), len(self.action_ids)
         zeros = lambda *shape: np.zeros(shape, dtype=np.float32)
         result = {
@@ -121,13 +130,14 @@ class Encoder:
                 result['player_mask'][slot] = 1
         for slot, p in players:
             angle, speed = p['direction_rad'], p['speed_up_angle_rad']
-            values = [p['position']['x']/46, p['position']['y']/25, math.sin(angle), math.cos(angle),
+            values = [sign*p['position']['x']/46, sign*p['position']['y']/25,
+                sign*math.sin(angle), sign*math.cos(angle),
                 p['mobility']/5, p['max_mobility']/5, p['stamina']/100, p['stamina_max']/100,
                 p['stamina']/p['stamina_max'] if p['stamina_max'] else 0]
             values += [p[key] for key in ['has_ball', 'has_moved_this_turn', 'is_shooting',
                 'is_passing', 'is_blocking', 'is_screening']]
-            values += [speed is not None, math.sin(speed) if speed is not None else 0,
-                math.cos(speed) if speed is not None else 0, p['off_balance']/5]
+            values += [speed is not None, sign*math.sin(speed) if speed is not None else 0,
+                sign*math.cos(speed) if speed is not None else 0, p['off_balance']/5]
             values += [p['abilities'][key]/10 for key in ['shooting', 'vertical', 'lateral', 'physicality', 'handling', 'speed']]
             for focus in p['defense_foci']:
                 self._index(self.foci, focus)
@@ -202,24 +212,37 @@ class Encoder:
 
     def encode_action(self, state, feasible, action, *, uses_basket_relative=False):
         """Encode a concrete action, not a template. All supplied params are validated."""
+        return self.encode_actions(state, feasible, [action], uses_basket_relative=uses_basket_relative)[0]
+
+    def encode_actions(self, state, feasible, actions, *, uses_basket_relative=False):
+        """Validate one snapshot and fill a contiguous candidate matrix in input order."""
         self._check_bundle(state, feasible)
         own = state['current_turn_side']
         active = next(doc for doc in feasible if doc['side'] == own)
-        template = next((t for t in active['actions'] if t['action_id'] == action['action_id']
-            and t['actor'] == action.get('actor')), None)
-        if template is None:
-            raise ValueError('Action is not in the current feasible templates')
+        templates = {}
+        for template in active['actions']:
+            actor = template['actor']
+            slot = None if actor is None else self._slot(actor, own)
+            templates.setdefault((template['action_id'], slot), template)
+
+        widths = (len(self.action_ids), self.n+1, 2*self.n+1, 4, 4, len(self.foci), 2, 5*self.n)
+        matrix = np.zeros((len(actions), sum(widths) + (2 if uses_basket_relative else 0)), np.float32)
+        columns = np.split(matrix, np.cumsum(widths), axis=1)
+        for action, fields in zip(actions, zip(*columns), strict=True):
+            actor = action.get('actor')
+            slot = None if actor is None else self._slot(actor, own)
+            template = templates.get((action['action_id'], slot))
+            if template is None or template['actor'] != actor:
+                raise ValueError('Action is not in the current feasible templates')
+            self._fill_action(state, own, template, action, fields)
+        return matrix
+
+    def _fill_action(self, state, own, template, action, fields):
         params = action.get('parameters', {})
         if set(params) - {p['name'] for p in template['parameters']}:
             raise ValueError('Unexpected action parameter')
-        aid = np.zeros(len(self.action_ids), np.float32)
-        actor = np.zeros(self.n+1, np.float32)
-        target = np.zeros(2*self.n+1, np.float32)
-        continuous = np.zeros(4, np.float32)
-        mask = np.zeros(4, np.float32)
-        focus = np.zeros(len(self.foci), np.float32)
-        enabled = np.zeros(2, np.float32)  # value, present
-        team_focus = np.zeros((self.n, 5), np.float32)
+        aid, actor, target, continuous, mask, focus, enabled, plan_fields, direction = fields
+        team_focus = plan_fields.reshape(self.n, 5)
         aid[self._index(self.action_ids, action['action_id'])] = 1
         actor[self.n if template['actor'] is None else self._slot(template['actor'], own)] = 1
         target[-1] = 1
@@ -246,7 +269,9 @@ class Encoder:
                     (value == p['max'] and not p['max_inclusive'])):
                     raise ValueError(f'Parameter outside template bounds: {name}')
                 if name == 'angle':
-                    continuous[2:] = [math.sin(value), math.cos(value)]
+                    # Only absolute directions rotate. Relative bearings below use two world angles.
+                    sign = _court_sign(state)
+                    continuous[2:] = [sign*math.sin(value), sign*math.cos(value)]
                     mask[2:] = 1
                 else:
                     index = self._index(['dist', 'r'], name)
@@ -265,19 +290,14 @@ class Encoder:
                 if type(value) is not bool:
                     raise ValueError('enabled must be a boolean')
                 enabled[:] = [value, 1]
-        parts = [aid, actor, target, continuous, mask, focus, enabled, team_focus.ravel()]
-        if uses_basket_relative:
-            direction = np.zeros(2, dtype=np.float32)
-            if 'angle' in params:
-                ref = template['actor']
-                team = next(t for t in state['teams'] if t['side'] == ref['side'])
-                dx, dy = _to_basket(state, team['players'][ref['index']])
-                # At the basket the bearing is undefined. Use the same neutral pair as an omitted angle.
-                if dx or dy:
-                    angle = params['angle'] - math.atan2(dy, dx)
-                    direction[:] = math.sin(angle), math.cos(angle)
-            parts.append(direction)
-        return np.concatenate(parts)
+        if direction.size and 'angle' in params:
+            ref = template['actor']
+            team = next(t for t in state['teams'] if t['side'] == ref['side'])
+            dx, dy = _to_basket(state, team['players'][ref['index']])
+            # At the basket the bearing is undefined. Use the same neutral pair as an omitted angle.
+            if dx or dy:
+                angle = params['angle'] - math.atan2(dy, dx)
+                direction[:] = math.sin(angle), math.cos(angle)
 
     def metadata(self, state, arrays):
         offset = 0
@@ -287,6 +307,7 @@ class Encoder:
             slices[key] = [offset, offset+size]
             offset += size
         return {'encoding_version': self.vocabulary['encoding_version'], 'vocabulary_sha256': self.fingerprint,
+            'court_frame': COURT_FRAME,
             'snapshot_id': state['snapshot_id'], 'perspective_side': state['current_turn_side'],
             'shapes': {key: list(value.shape) for key, value in arrays.items()},
             'state_flat_slices': slices, 'global_feature_names': GLOBAL_FEATURES,

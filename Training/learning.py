@@ -236,8 +236,7 @@ def encode_candidates(observation, encoder, rng, samples, *, uses_match_clock=Fa
                                       uses_phase_budget=uses_phase_budget,
                                       uses_shot_clock_urgency=uses_shot_clock_urgency,
                                       uses_basket_relative=uses_basket_relative)
-    actions = np.stack([encoder.encode_action(state, feasible, action, uses_basket_relative=uses_basket_relative)
-                        for action in filtered])
+    actions = encoder.encode_actions(state, feasible, filtered, uses_basket_relative=uses_basket_relative)
     return vector, filtered, actions
 
 

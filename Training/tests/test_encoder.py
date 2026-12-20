@@ -60,6 +60,44 @@ class EncoderTests(unittest.TestCase):
         self.assertEqual(vector[48+5], 1)
         self.assertEqual(vector[54+10], 1)
 
+    def test_rotation_uses_possession_even_on_defensive_turns(self):
+        # The fixture has B acting while A has possession. Swap all references and rotate the court.
+        def swap(value):
+            if isinstance(value, list):
+                return [swap(x) for x in value]
+            if isinstance(value, dict):
+                return {k: 1-v if k in ('side', 'current_offense_side', 'current_turn_side') else swap(v)
+                        for k, v in value.items()}
+            return value
+
+        self.state['teams'][0]['players'][0]['speed_up_angle_rad'] = 0.7
+        self.state['score'] = [5, 2]
+        state, feasible = swap(self.state), swap(self.feasible)
+        state['score'].reverse()
+        for team in state['teams']:
+            for p in team['players']:
+                if not p:
+                    continue
+                for axis in ('x', 'y'):
+                    p['position'][axis] *= -1
+                for k in ('direction_rad', 'speed_up_angle_rad'):
+                    if p[k] is not None:
+                        p[k] = (p[k] + math.pi) % math.tau
+        move = dict(action_id='move', actor=dict(side=1, index=0), parameters=dict(dist=2.5, r=-.03, angle=4.2))
+        turned = swap(move)
+        turned['parameters']['angle'] -= math.pi
+        before = copy.deepcopy((state, feasible, turned))
+        for relative in (False, True):
+            def vectors(s, f, action):
+                obs = dict(state=s, feasible=f)
+                return (encode_observation_state(obs, self.encoder, uses_basket_relative=relative),
+                        self.encoder.encode_action(s, f, action, uses_basket_relative=relative))
+            x, u = vectors(self.state, self.feasible, move)
+            y, v = vectors(state, feasible, turned)
+            np.testing.assert_allclose(x, y, atol=1e-6)
+            np.testing.assert_allclose(u, v, atol=1e-6)
+        self.assertEqual((state, feasible, turned), before)
+
     def test_basket_distances_and_actor_relative_angles(self):
         # B0 acts on defense while A attacks the positive-x basket.
         teams = {t['side']: t for t in self.state['teams']}
@@ -103,6 +141,24 @@ class EncoderTests(unittest.TestCase):
         focus['parameters']['enabled'] = 'off'
         with self.assertRaises(ValueError):
             self.encoder.encode_action(self.state, self.feasible, focus)
+
+    def test_candidate_matrix_preserves_order_and_validates_every_row(self):
+        move = {'action_id': 'move', 'actor': {'side': 1, 'index': 0},
+                'parameters': {'dist': 2.5, 'r': 0.03, 'angle': 1.2}}
+        proceed = {'action_id': 'proceed', 'actor': None}
+        actions = [move, proceed, move]
+        for relative in (False, True):
+            matrix = self.encoder.encode_actions(self.state, self.feasible, actions,
+                                                 uses_basket_relative=relative)
+            self.assertEqual(matrix.shape, (3, 104 + 2 * relative))
+            self.assertTrue(matrix.flags.c_contiguous)
+            self.assertEqual(matrix.dtype, np.float32)
+            for row, action in zip(matrix, actions, strict=True):
+                expected = self.encoder.encode_action(self.state, self.feasible, action,
+                                                      uses_basket_relative=relative)
+                np.testing.assert_array_equal(row, expected)
+        with self.assertRaisesRegex(ValueError, 'Missing parameter'):
+            self.encoder.encode_actions(self.state, self.feasible, [proceed, dict(move, parameters={})])
 
     def test_invalid_action_parameters(self):
         base = {'action_id':'move','actor':{'side':1,'index':0},

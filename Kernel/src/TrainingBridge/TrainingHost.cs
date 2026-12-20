@@ -12,8 +12,18 @@ public static class TrainingHost
         CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
         var output = Console.Out;
         Console.SetOut(Console.Error); // Includes logs from the shared command dispatcher and skills.
-        var adapter = new GameAdapter();
         long lastRequestId = 0;
+        Formation Choose(object context)
+        {
+            output.WriteLine(JsonSerializer.Serialize(new { protocol_version = Protocol.Version,
+                request_id = lastRequestId, setup = context }, Protocol.Json));
+            using var reply = JsonDocument.Parse(Console.ReadLine() ?? throw new System.IO.EndOfStreamException());
+            if (reply.RootElement.GetProperty("request_id").GetInt64() != lastRequestId)
+                throw new ArgumentException("Mismatched formation request");
+            return reply.RootElement.GetProperty("formation").Deserialize<Formation>(Protocol.Json)
+                ?? throw new ArgumentException("Missing formation");
+        }
+        var adapter = new GameAdapter(Choose);
         string? line;
         while ((line = Console.ReadLine()) != null)
         {
@@ -29,6 +39,10 @@ public static class TrainingHost
                 object result;
                 switch (request.Command)
                 {
+                    case "sample_setup":
+                        mutating = true;
+                        result = adapter.Initialize(request.Seed, request.Config ?? new TrainingConfig(), sample: true);
+                        break;
                     case "initialize":
                         mutating = true;
                         result = adapter.Initialize(request.Seed, request.Config ?? new TrainingConfig());

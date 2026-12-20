@@ -50,10 +50,15 @@ public sealed class GameAdapter
         public override void Write(string? value) { text.Append(value); destination.Write(value); }
         public override void Flush() => destination.Flush();
     }
-    private readonly string episodeId = Guid.NewGuid().ToString("N");
+    private string episodeId = Guid.NewGuid().ToString("N");
 
-    public GameAdapter()
+    private readonly Func<object, Formation>? choose;
+    private bool sampling;
+    private int nextSeconds;
+
+    public GameAdapter(Func<object, Formation>? choose = null)
     {
+        this.choose = choose;
         rosterLoader = new RosterLoader(manager);
         manager.EventOccurred += e => events.Add(new
         {
@@ -62,18 +67,32 @@ public sealed class GameAdapter
         });
     }
 
-    public object Initialize(int? seed, TrainingConfig config)
+    public object Initialize(int? seed, TrainingConfig config, bool sample = false)
     {
-        if (initialized) throw new InvalidOperationException("One episode per process; reset by restarting the process");
+        if (initialized && !(sample && sampling))
+            throw new InvalidOperationException("One episode per process; reset by restarting the process");
         config.Validate();
+        // A sample-only process never advances a game. Each new roster still needs a unique snapshot ID.
+        if (sample) episodeId = Guid.NewGuid().ToString("N");
+        sampling = sample;
+        events.Clear();
         this.config = config;
         this.seed = seed;
         DiceManager.Instance.SetSeed(seed);
         IMatchSetupPolicy setup = config.RandomizeSetup ? new RandomSetupPolicy(seed) : new FixedSetupPolicy();
+        if (config.LearnedSetup)
+        {
+            if (choose == null) throw new InvalidOperationException("No setup callback");
+            setup = new LearnedSetupPolicy(roster => choose(new {
+                roster, elapsed = nextSeconds, limit = config.MaxGameSeconds,
+                steps_left = config.MaxSteps - steps - (initialized && !sampling ? 1 : 0),
+                target = config.TargetScore
+            }));
+        }
         manager.SetInteraction(new TrainingInteraction(config.OffenseMode, setup));
         CaptureOutput(() =>
         {
-        rosterLoader.Load(config.Rosters);
+            rosterLoader.Load(config.Rosters);
             manager.StartMatch();
         });
         initialized = true;
@@ -82,7 +101,7 @@ public sealed class GameAdapter
 
     public object Step(JsonElement action)
     {
-        if (!initialized || ended) throw new InvalidActionException("Initialize a new episode before stepping");
+        if (!initialized || ended || sampling) throw new InvalidActionException("Initialize a new episode before stepping");
         var executor = new ActionExecutor(manager, dispatcher);
         bool forcedProceed = PhaseLimitReached;
         string command = executor.Prepare(action, forcedProceed); // Rejections leave this episode usable.
@@ -92,6 +111,7 @@ public sealed class GameAdapter
         bool proceeds = command == "proceed";
         // The defensive proceed resolves one game second, including on a change of possession.
         bool resolvesTurn = proceeds && side != offenseSide;
+        nextSeconds = gameSeconds + (resolvesTurn ? 1 : 0);
         int before = manager.Score[0] - manager.Score[1];
         CaptureOutput(() => executor.Execute(command)); // Execution errors may leave partial state; host then exits.
         steps++;

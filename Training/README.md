@@ -11,6 +11,7 @@ Run `python -m unittest discover -s tests -v` from this directory. See the [repo
 See the [model guide](docs/MODEL.md) for architecture and sizing and the [bridge guide](docs/BRIDGE.md) for setup and protocol details.
 
 By default, `learn.py` trains a policy to reach 11 points first within 300 game seconds. See [5v5 Double DQN training](docs/LEARNING.md) for the hybrid reward, training command, and evaluation metrics.
+See [learned half-court setups](docs/SETUP.md) to train, benchmark and deploy the two optional formation value heads.
 
 ```powershell
 # Run dotnet build in Kernel first. Run this in Training with a new output directory.
@@ -51,7 +52,9 @@ Omitted optional parameters retain an absent flag so the engine can apply its de
 
 ## Tensor layout
 
-Each team has up to five players. Slots 0–4 represent the decision maker and 5–9 the opponent. Empty slots use zero padding and `player_mask`. Coordinates keep their original court orientation. The network excludes names, snapshot IDs, and version numbers.
+Each team has up to five players. Slots 0–4 represent the decision maker and 5–9 the opponent. Empty slots use zero padding and `player_mask`. The network excludes names, snapshot IDs, and version numbers.
+
+The encoder uses `court_frame=offense_positive_x_v1`. Both teams are represented with the offense attacking toward positive X, even on a defensive turn. When side B attacks, the encoder rotates positions, headings, speed-up markers and explicit action angles by 180°. Distances, signed curvature and basket-relative features stay unchanged. Snapshot JSON, legal parameter bounds and commands sent to the Kernel use the original court coordinates.
 
 | Name | Shape | Meaning |
 |---|---|---|

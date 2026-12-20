@@ -34,6 +34,8 @@ public sealed class TrainingConfig
     public bool TimeoutScorePaceReward { get; set; }
     public string OffenseMode { get; set; } = "normal";
     public bool RandomizeSetup { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LearnedSetup { get; set; }
     public bool IncludeShotEstimates { get; set; }
 
     public void Validate()
@@ -52,6 +54,8 @@ public sealed class TrainingConfig
             throw new ArgumentException("rosters must contain two teams");
         foreach (var team in Rosters)
         {
+            if (LearnedSetup && team?.Length != 5)
+                throw new ArgumentException("Learned setup requires two five-player rosters");
             if (team == null || team.Length < 1 || team.Length > 5)
                 throw new ArgumentException("Each roster must contain 1 to 5 players");
             foreach (var path in team)
