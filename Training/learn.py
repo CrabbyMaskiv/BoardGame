@@ -381,7 +381,8 @@ def _train(argv, resources):
                           seed=args.eval_seed, samples=args.continuous_samples, hybrid=args.hybrid_reward, pool=pool, setup=setup,
                           log_dir=args.output_dir/'matches'/'evaluation'/label if args.match_logs else None)
         (args.output_dir/f'evaluation_{label}.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
-        print(f'Evaluation {label}: {result}', flush=True)
+        print(f"Evaluation {label}  W/L/T={result['wins']}/{result['losses']}/{result['truncated']} "
+              f"net={result['mean_net_score']:+.2f} return={result['mean_episode_return']:+.3f}", flush=True)
 
     if args.eval_games:
         evaluate_weights('before')

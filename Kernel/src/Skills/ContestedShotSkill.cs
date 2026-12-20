@@ -63,7 +63,7 @@ public class ContestedShotSkill : ISkill
         _player.Shoot.AttachModifier(_modifier);
 
         // 标记本次投篮（修饰器已挂到shooting上，Resolve时按阶段message自动生效）
-        _player.Shoot.ExecuteShot(spendDefaultResources: false);
+        _player.Shoot.ExecuteShot(spendDefaultResources: false, source: this);
     }
 
     public void Refresh()

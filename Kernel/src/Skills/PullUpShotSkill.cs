@@ -55,7 +55,7 @@ public class PullUpShotSkill : ISkill
         _player.ClearSpeedUpMarker();
 
         // 投篮标记（资源已在本技能扣除，不重复扣）
-        _player.Shoot.ExecuteShot(spendDefaultResources: false);
+        _player.Shoot.ExecuteShot(spendDefaultResources: false, source: this);
     }
 
     public void Refresh() { }

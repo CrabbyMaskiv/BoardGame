@@ -341,8 +341,8 @@ public class MatchManager
             }
         }
 
-        Player shootingPlayer = GetShootingPlayer();
-        if(shootingPlayer != null)
+        // A pass consumes the ball action even if it changes possession.
+        else if (GetShootingPlayer() is Player shootingPlayer)
         {
             int before = currentOffenseSide;
             ResolveShot(shootingPlayer);
@@ -632,6 +632,11 @@ public class MatchManager
 
         foreach (var player in Players[oldOffenseSide])
         {
+            // Cancel only the outgoing possession's actions. RefreshAll would age timed buffs.
+            if (player.isPassing)
+                (player.PendingPass ?? player.Pass).Refresh();
+            if (player.isShooting)
+                player.Shoot.CancelPendingShot();
             player.OnEndOffense();
         }
 

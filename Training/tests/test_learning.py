@@ -503,7 +503,7 @@ class LearningTests(unittest.TestCase):
     def test_checkpoint_evaluations_share_seeds_and_skip_duplicate_final(self):
         with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:
             output = Path(directory)/'run'
-            with redirect_stdout(StringIO()):
+            with redirect_stdout(StringIO()) as console:
                 main(['--output-dir', str(output), '--hybrid-reward', '--steps', '8', '--env-workers', '2',
                       '--checkpoint-every', '4', '--eval-games', '2', '--eval-max-steps', '2'])
             args = json.loads((output/'manifest.json').read_text())['arguments']
@@ -511,6 +511,10 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(json.loads((output/'summary.json').read_text())['replay_rows_added'], 8)
             self.assertFalse((output/'evaluation_step_0000008.json').exists())
             for label in ('before', 'step_0000004', 'after'):
+                lines = [line for line in console.getvalue().splitlines() if line.startswith(f'Evaluation {label} ')]
+                self.assertEqual(len(lines), 1)
+                self.assertLess(len(lines[0]), 100)
+                self.assertIn('W/L/T=0/0/2', lines[0])
                 games = json.loads((output/f'evaluation_{label}.json').read_text())['games']
                 self.assertEqual([(g['seed'], g['learner_side']) for g in games],
                                  [(args['seed'] + 1000000, side) for side in (0, 1)])

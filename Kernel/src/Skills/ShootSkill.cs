@@ -31,6 +31,7 @@ public class ShootSkill : ISkill
     public const string PhaseShotRoll = "ShotRoll";
 
     private readonly Player _player;
+    private ISkill? queuedSkill;
 
     public float BaseMobilityCost { get; } = 2f; // 规则书4.3.1：投篮消耗2点行动力、1点体力
     public Attribute<float> MobilityCost { get; }
@@ -64,6 +65,11 @@ public class ShootSkill : ISkill
             LastFailReason = _player.name + " already has a queued shot";
             return false;
         }
+        if (_player.isPassing)
+        {
+            LastFailReason = _player.name + " cannot shoot while passing";
+            return false;
+        }
         if (!_player.hasBall)
         {
             LastFailReason = _player.name + " does not have the ball";
@@ -84,7 +90,7 @@ public class ShootSkill : ISkill
         return true;
     }
 
-    public void ExecuteShot(bool spendDefaultResources = true)
+    public void ExecuteShot(bool spendDefaultResources = true, ISkill? source = null)
     {
         if (!CanShoot()) return;
         if (spendDefaultResources)
@@ -92,6 +98,7 @@ public class ShootSkill : ISkill
             _player.SpendMobility(MobilityCost.GetModifiedValue());
             _player.SpendStamina(1);
         }
+        queuedSkill = source;
         _player.isShooting = true;
     }
 
@@ -220,8 +227,16 @@ public class ShootSkill : ISkill
         return new ShootResult { made = made, blocker = defenseResult.blocker, fouler = defenseResult.fouler };
     }
 
+    internal void CancelPendingShot()
+    {
+        // An immediate steal skips the normal end-of-turn skill cleanup.
+        queuedSkill?.Refresh();
+        Refresh();
+    }
+
     public void Refresh()
     {
+        queuedSkill = null;
         _player.isShooting = false;
         // 注意：turn级修饰器由调用方技能自己的 Refresh() 移除
         // （例如 FindRhythmSkill.Refresh 负责 Remove 自己的找节奏修饰器）

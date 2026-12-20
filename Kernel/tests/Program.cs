@@ -21,7 +21,7 @@ internal static class Program
         try
         {
             Directory.SetCurrentDirectory(directory.FullName);
-            return Verify.Run() + SetupTests.Run() + ReplayTests.Run();
+            return Verify.Run() + BallActionTests.Run() + SetupTests.Run() + ReplayTests.Run();
         }
         finally { Directory.SetCurrentDirectory(originalDirectory); }
     }

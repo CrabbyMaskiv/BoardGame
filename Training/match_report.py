@@ -99,15 +99,23 @@ class MatchLog(MatchReport):
         if info['step_id'] == 1:
             row.update(initial=self.initial, players_by_side=self.players_by_side, seed=self.seed)
         # A defensive proceed can resolve a shot, award free throws or cancel a pending shot.
-        if 'preparing to shoot...' in output:
-            shooter = next(p for team in state['teams'] if team['side'] == side
-                           for p in team['players'] if p and p['is_shooting'])
-            shot = dict(step=info['step_id'], side=side, index=shooter['index'], name=shooter['name'],
-                        distance_ft=math.hypot(*_to_basket(state, shooter)), shot_clock=state['shot_clock'],
-                        estimate=shooter['shot_estimate'], made='scores! Possession changes' in output,
-                        blocked='blocks the shot!' in output, airball='shoots an airball' in output)
-            self.shots.append(shot)
-            row['resolved_shot'] = shot
+        marker = ' preparing to shoot...'
+        if marker in output:
+            # The Kernel resolves passes before shots. Possession can change within one proceed.
+            name = output.partition(marker)[0].rpartition('\n')[2]
+            candidates = [p for team in state['teams'] for p in team['players']
+                          if p and p['is_shooting'] and p['name'] == name]
+            if len(candidates) == 1:
+                shooter = candidates[0]
+                shot_state = dict(state, current_offense_side=shooter['side'])
+                shot = dict(step=info['step_id'], side=shooter['side'], index=shooter['index'], name=name,
+                            distance_ft=math.hypot(*_to_basket(shot_state, shooter)), shot_clock=state['shot_clock'],
+                            estimate=shooter['shot_estimate'], made='scores! Possession changes' in output,
+                            blocked='blocks the shot!' in output, airball='shoots an airball' in output)
+                self.shots.append(shot)
+                row['resolved_shot'] = shot
+            else:
+                row['unattributed_shot'] = name
         self.stream.write(json.dumps(row, ensure_ascii=False, separators=(',', ':'), allow_nan=False) + '\n')
         if terminated or truncated or cutoff:
             self.stream.close()
