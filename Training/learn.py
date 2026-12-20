@@ -127,7 +127,10 @@ def _train(argv, resources):
                         help='Add 1/(shot_clock+1) to the state, preserving existing checkpoint weights')
     parser.add_argument('--basket-relative', action='store_true',
                         help='Add player distances and explicit action angles relative to the attacked basket')
-    parser.add_argument('--n-step', type=int, help='TD horizon in commands per match (hybrid: 14, otherwise: 1)')
+    parser.add_argument('--n-step', type=int, help='Poisson rate or fixed TD horizon in commands')
+    parser.add_argument('--td-mode', choices=('poisson', 'legacy'),
+                        help='Sample positive Poisson horizons or use the original one/n-step scheme')
+    parser.add_argument('--td-max-steps', type=int, help='Poisson replay lookahead cap (default max(32, 2*n))')
     parser.add_argument('--one-step-weight', type=float,
                         help='Fraction of TD loss from one-step targets, remainder from --n-step')
     parser.add_argument('--position-potential', type=float, default=0., help='Ball position weight (0 disables)')
@@ -171,7 +174,7 @@ def _train(argv, resources):
     parser.add_argument('--fast-training', action='store_true',
                         help='Use sampled TD and four trainer threads unless overridden')
     parser.add_argument('--sample-td', action=argparse.BooleanOptionalAction, default=None,
-                        help='Sample one TD horizon per row with probability given by --one-step-weight')
+                        help='Sample one TD horizon per replay draw')
     parser.add_argument('--torch-threads', type=int)
     parser.add_argument('--eval-workers', type=int, help='Parallel evaluation games (defaults to env-workers)')
     parser.add_argument('--env-workers', type=int, default=1, help='Concurrent Kernel matches during training')
@@ -196,11 +199,25 @@ def _train(argv, resources):
     if args.torch_threads is None:
         args.torch_threads = 4 if args.fast_training else 1
     if args.sample_td is None:
-        args.sample_td = args.fast_training
+        args.sample_td = args.fast_training or args.td_mode == 'poisson'
     if args.eval_workers is None:
         args.eval_workers = args.env_workers
     if args.n_step is None:
-        args.n_step = 14 if args.hybrid_reward or args.fast_training else 1
+        args.n_step = 14 if args.hybrid_reward or args.sample_td or args.fast_training else 1
+    if args.td_mode is None:
+        args.td_mode = ('poisson' if args.sample_td and args.n_step > 1 and args.one_step_weight is None
+                        else 'legacy')
+    poisson = args.td_mode == 'poisson'
+    if poisson:
+        if not args.sample_td or args.one_step_weight is not None:
+            parser.error('Poisson TD is incompatible with --no-sample-td or --one-step-weight')
+        if args.td_max_steps is None:
+            args.td_max_steps = max(32, 2 * args.n_step)
+        if not 1 <= args.n_step <= args.td_max_steps <= 512:
+            parser.error('Expected 1 <= n-step <= td-max-steps <= 512')
+        args.one_step_weight = 0.
+    elif args.td_max_steps is not None:
+        parser.error('--td-max-steps requires Poisson TD')
     if args.one_step_weight is None:
         args.one_step_weight = .3 if args.sample_td and args.n_step > 1 else 0.
     if not 0 <= args.one_step_weight <= 1:
@@ -325,6 +342,7 @@ def _train(argv, resources):
     learner = DoubleDQN(model, gamma=args.gamma, learning_rate=args.learning_rate,
                         target_interval=args.target_interval, terminal_on_truncation=timed_match,
                         one_step_weight=args.one_step_weight,
+                        poisson_mean=args.n_step if poisson else None,
                         horizon_seed=args.seed + 14 if args.sample_td else None)
     if args.restore_learner:
         saved = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
@@ -338,7 +356,8 @@ def _train(argv, resources):
         print(f"Restored learner at step {saved['training']['step']} after {learner.updates} updates. Replay starts empty.", flush=True)
         del saved
     replay = ReplayBuffer(args.replay_capacity)
-    returns = MultiStepReturns(args.n_step, args.gamma, keep_one_step=args.one_step_weight > 0)
+    returns = MultiStepReturns(args.td_max_steps if poisson else args.n_step, args.gamma,
+                               keep_one_step=args.one_step_weight > 0, keep_window=poisson)
     scoring_replay = (ScoringReplay(window=args.scoring_replay_window, capacity=args.scoring_replay_capacity,
         events_per_slot=args.scoring_events_per_slot,
         samples_per_batch=args.scoring_replay_samples) if args.scoring_replay_samples else None)
@@ -409,7 +428,9 @@ def _train(argv, resources):
 
     def replay_metrics():
         result = {'samples_drawn': samples_drawn, 'nonzero_samples_drawn': nonzero_samples_drawn}
-        if args.sample_td:
+        if poisson:
+            result['td_horizon_draws'] = dict(sorted(learner.horizons.items()))
+        elif args.sample_td:
             result['td_horizon_draws'] = {'one_step': learner.short_draws, 'n_step': learner.long_draws}
         if scoring_replay is not None:
             result['scoring_replay'] = scoring_replay.metrics()

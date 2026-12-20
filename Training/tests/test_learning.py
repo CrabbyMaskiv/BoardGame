@@ -49,6 +49,43 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(choose_indices(model, groups, batched, epsilons), indices)
             self.assertEqual(single.getstate(), batched.getstate())
 
+    def test_poisson_prefix_matches_fixed_horizons_and_episode_tails(self):
+        commands = [Transition(i, i, i+1, i+1, [i+1], i % 3 == 0, i == 7, False,
+                               shaping_reward=.02*i) for i in range(8)]
+        def build(size, keep):
+            returns = MultiStepReturns(size, .9, keep_window=keep)
+            rows = []
+            for i, cmd in enumerate(commands):
+                rows.extend(returns.observe(0, cmd, episode_ended=i == 7))
+            return rows
+        replay = build(5, True)
+        for horizon in range(1, 7):
+            for actual, expected in zip(replay, build(min(horizon, 5), False), strict=True):
+                prefix = actual.prefix(horizon, .9)
+                self.assertEqual(vars(prefix) | {'window': None}, vars(expected))
+        self.assertIs(replay[0].window[1], replay[1].window[0])
+
+    def test_poisson_draws_are_seeded_and_resampled(self):
+        model = create_model()
+        s = np.zeros(model.STATE_DIM, np.float32)
+        a = np.zeros(model.ACTION_DIM, np.float32)
+        returns = MultiStepReturns(32, .99, keep_window=True)
+        for i in range(32):
+            rows = returns.observe(0, Transition(s, a, 0., s, a[None], True, False, False),
+                                   episode_ended=False)
+        for rate in (1, 14):
+            learner = DoubleDQN(create_model(), horizon_seed=91, poisson_mean=rate)
+            stats = learner.update(rows * 128)
+            self.assertGreater(len(learner.horizons), 2)
+            self.assertEqual(sum(learner.horizons.values()), 128)
+            self.assertNotIn(0, learner.horizons)
+            if rate == 14:
+                self.assertAlmostEqual(stats['mean_td_steps'], 14, delta=1)
+                self.assertGreater(max(learner.horizons), 14)
+            other = DoubleDQN(create_model(), horizon_seed=91, poisson_mean=rate)
+            other.update(rows * 128)
+            self.assertEqual(learner.horizons, other.horizons)
+
     def test_signed_td_terminal_and_truncation(self):
         result = td_targets(torch.tensor([2., -3., 1., 0.]), torch.tensor([4., 4., 99., 4.]),
                             torch.tensor([True, False, False, True]),

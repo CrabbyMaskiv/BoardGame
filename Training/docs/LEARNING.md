@@ -56,7 +56,24 @@ With the optional clock, phase budget, urgency, and basket features enabled, all
 
 ## CPU throughput
 
-For the accelerated 5v5 trainer, use `--architecture roles --fast-training --n-step 14 --one-step-weight 0.3`. Remove any previous `--torch-threads 1` override. The preset uses four trainer threads and one sampled TD horizon per replay row. Its default horizon is 14 with a one-step probability of 0.3. Override these settings independently with `--torch-threads N`, `--sample-td` or `--no-sample-td`.
+For the accelerated 5v5 trainer, use `--architecture roles --fast-training --td-mode poisson --n-step 14`.
+The preset uses four trainer threads. Each time a row is sampled from any replay buffer,
+draw a positive Poisson horizon with rate 14 (redraw zeros). Cap it at the available
+commands before the episode boundary or training cutoff and at `--td-max-steps`
+(default max(32, twice the rate)). The cap delays insertion until the window is full
+or the episode ends. Overlapping windows reference the same raw transitions.
+
+Each target uses the actual prefix's signed rewards, shaping, next candidates, terminal
+flags and discount power. The dedicated RNG uses training seed + 14. `td_horizon_draws`
+counts effective lengths, and `mean_td_steps` reports each batch mean. Rate 14 increases
+the nominal mean from the old 10.1 and makes one-step draws very rare. Use rate 10
+for a closer mean-matched comparison.
+
+`--fast-training` or `--sample-td` defaults to Poisson when n > 1. Remove any old
+`--one-step-weight` flag to enable that default. Explicit one-step weights retain
+the previous mixture for reproducibility. Use `--td-mode legacy --sample-td --n-step 14
+--one-step-weight 0.3` to reproduce the old sampler. Explicit Poisson mode rejects
+mixed weights and `--no-sample-td`.
 
 Grouped candidate scoring always reuses projections, including when loading older checkpoints. For `shared` and `roles`, the Q head projects shared features once per state and actor and target features once per player before gathering candidates. The bias is added once. The network weights and input format stay unchanged.
 

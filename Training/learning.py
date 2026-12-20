@@ -1,7 +1,7 @@
 """Zero-sum, acting-side Double DQN over sampled continuous-action candidates."""
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 import copy
 import random
@@ -28,19 +28,43 @@ class Transition:
     shaping_reward: float = 0.0
     steps: int = 1
     one_step: Transition | None = None
+    window: tuple[Transition, ...] | None = None
 
     @property
     def training_reward(self):
         return self.reward + self.shaping_reward
 
+    def prefix(self, horizon, gamma):
+        """Rebuild a shorter target from shared raw steps, including its own bootstrap."""
+        if horizon < 1:
+            raise ValueError('TD horizon must be positive')
+        if horizon >= self.steps:
+            return self
+        if self.window is None:
+            raise ValueError('Poisson TD requires stored command windows')
+        if horizon == 1:
+            return self.window[0]
+        reward = shaping = 0.
+        same = True
+        last = self.window[horizon - 1]
+        for i in range(horizon - 1, -1, -1):
+            row = self.window[i]
+            factor = gamma if row.same_side else -gamma
+            reward = row.reward + factor * reward
+            shaping = row.shaping_reward + factor * shaping
+            same = row.same_side == same
+        return Transition(self.state, self.action, reward, last.next_state, last.next_actions,
+                          same, last.terminated, last.truncated, shaping, horizon)
+
 
 class MultiStepReturns:
     """Build overlapping returns in the first actor's perspective, separately for each match."""
-    def __init__(self, n_step, gamma, *, keep_one_step=False):
+    def __init__(self, n_step, gamma, *, keep_one_step=False, keep_window=False):
         if n_step < 1 or not 0 <= gamma <= 1:
             raise ValueError('Invalid return horizon or discount')
         self.n_step, self.gamma = n_step, gamma
         self.keep_one_step = keep_one_step
+        self.keep_window = keep_window
         self.pending = {}
 
     def observe(self, episode, transition, *, episode_ended):
@@ -54,6 +78,7 @@ class MultiStepReturns:
             return []
         # At a match boundary emit every shorter suffix, including at a training budget cutoff.
         last = window[-1]
+        commands = tuple(window) if self.keep_window else None
         reward = shaping = 0.0
         same_side = True
         rows = []
@@ -65,7 +90,8 @@ class MultiStepReturns:
             if episode_ended or steps == self.n_step:
                 rows.append(Transition(first.state, first.action, reward, last.next_state, last.next_actions,
                                        same_side, last.terminated, last.truncated, shaping, steps,
-                                       first if self.keep_one_step and steps > 1 else None))
+                                       first if self.keep_one_step and steps > 1 else None,
+                                       commands[-steps:] if commands else None))
         if episode_ended:
             del self.pending[episode]
         else:
@@ -285,10 +311,15 @@ def choose_indices(model, observations, rng, epsilons):
 
 class DoubleDQN:
     def __init__(self, model, *, gamma=0.99, learning_rate=1e-4, target_interval=250, gradient_clip=10,
-                 terminal_on_truncation=False, one_step_weight=0.0, horizon_seed=None):
+                 terminal_on_truncation=False, one_step_weight=0.0, horizon_seed=None, poisson_mean=None):
         if not 0 <= one_step_weight <= 1:
             raise ValueError('One-step weight must be in [0, 1]')
         self.one_step_weight = one_step_weight
+        if poisson_mean is not None and (not 1 <= poisson_mean <= 512 or one_step_weight):
+            raise ValueError('Poisson TD requires a mean in [1, 512] and no mixed loss')
+        self.poisson_mean = poisson_mean
+        self.poisson_rng = np.random.default_rng(horizon_seed) if poisson_mean is not None else None
+        self.horizons = Counter()
         self.horizon_rng = random.Random(horizon_seed) if horizon_seed is not None else None
         self.short_draws = self.long_draws = 0
         if not 0 <= gamma <= 1 or learning_rate <= 0 or target_interval < 1 or gradient_clip <= 0:
@@ -360,7 +391,16 @@ class DoubleDQN:
         metrics = {}
         if weight and any(t.steps > 1 and t.one_step is None for t in batch):
             raise ValueError('Mixed TD requires the original one-step transitions')
-        if self.horizon_rng is not None:
+        if self.poisson_rng is not None:
+            draws = self.poisson_rng.poisson(self.poisson_mean, len(batch))
+            while (zero := draws == 0).any():
+                draws[zero] = self.poisson_rng.poisson(self.poisson_mean, int(zero.sum()))
+            selected = [row.prefix(int(n), self.gamma) for row, n in zip(batch, draws, strict=True)]
+            self.horizons.update(row.steps for row in selected)
+            targets = self.targets(selected)
+            loss = nn.functional.smooth_l1_loss(predicted, targets)
+            metrics['mean_td_steps'] = sum(row.steps for row in selected) / len(selected)
+        elif self.horizon_rng is not None:
             targets, loss = self._sampled_loss(predicted, batch, metrics)
         elif weight < 1:
             targets = self.targets(batch)
