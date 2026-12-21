@@ -48,7 +48,14 @@ Randomly initialized scores express arbitrary preferences and may perform worse 
 6. Send the highest-scoring candidate to the environment. Break ties by choosing the first candidate in generation order.
 
 `proceed` is always available. The neural policy has no forced probability of advancing. An untrained model may repeat free actions until `max_steps` truncates the game.
-The network scores a finite sample of continuous choices. Increasing `--continuous-samples` broadens the search and raises encoding and inference costs.
+An integer `--continuous-samples N` requests N random joint draws per actor and discrete choice, plus optional defaults.
+In `learn.py` and `train.py`, `--continuous-samples product` instead draws distinct combinations of parameter bins.
+The budget is the product of the bin counts divided by the number of continuous dimensions, rounded up.
+An ordinary move uses 12 angular sectors, 5 distance bins and 4 curvature bins, giving 80 candidates.
+An accelerated move has a fixed direction and uses 6 distance bins and 4 curvature bins, giving 12 candidates including a straight move.
+Distance bins span the current legal interval. Spin shots use one angular sector per 30 degrees of their feasible arc, rounded up to at least one.
+Trailing defaults count toward the budget. Each sampled value is drawn inside its bin using the candidate RNG.
+The setting applies to neural decisions in rollouts and evaluation. Replay stores the resulting next-action vectors.
 Hidden engine state limits the Markov property of observations. A fixed-slot MLP also lacks inherent invariance to player permutations.
 
 Both teams share one model. The encoder uses the acting side's perspective. During TD updates, `learning.py` reverses the bootstrap sign when control changes sides and preserves it otherwise.

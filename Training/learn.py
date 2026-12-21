@@ -14,6 +14,7 @@ import time
 import numpy as np
 import torch
 
+from action_sampling import parse_sample_budget
 from encoder import Encoder, observation_options
 from environment import GameEnvironment
 from match_report import MatchLog
@@ -107,8 +108,22 @@ def main(argv=None):
         _train(argv, resources)
 
 
-def _train(argv, resources):
+FIVE_V_FIVE = dict(
+    config=Path(__file__).resolve().parent / 'examples' / 'race_to_11_5v5_config.json',
+    architecture='roles', randomize_setup=True, hybrid_reward=True, fast_training=True,
+    shot_clock_urgency=True, basket_relative=True, match_logs=True,
+    steps=200000, eval_seed=21293111, gamma=.999, position_potential=.02, shot_potential=.02,
+    learning_rate=5e-6, batch_size=128, warmup=10000, replay_capacity=240000,
+    scoring_replay_samples=8, scoring_events_per_slot=16,
+    terminal_replay_samples=8, terminal_games_per_slot=4,
+    epsilon_start=.2, epsilon_end=.1, epsilon_decay_steps=120000,
+    checkpoint_every=5000, eval_games=32, env_workers=4, eval_workers=8,
+)
+
+
+def training_arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--preset', choices=['5v5'], help='Use the standard 5v5 roles training settings')
     parser.add_argument('--config', type=Path, default=Path(__file__).with_name('examples') / 'race_to_11_config.json')
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--history-pool', type=Path, help='Persistent opponent directory')
@@ -123,9 +138,9 @@ def _train(argv, resources):
                         help='Also restore target weights, Adam state and update counter. Replay starts empty.')
     parser.add_argument('--eval-seed', type=int, help='First evaluation seed, defaults to training seed + 1000000')
     parser.add_argument('--gamma', type=float, help='Per-command discount, defaults to 1 for a timed win reward')
-    parser.add_argument('--shot-clock-urgency', action='store_true',
+    parser.add_argument('--shot-clock-urgency', action=argparse.BooleanOptionalAction, default=False,
                         help='Add 1/(shot_clock+1) to the state, preserving existing checkpoint weights')
-    parser.add_argument('--basket-relative', action='store_true',
+    parser.add_argument('--basket-relative', action=argparse.BooleanOptionalAction, default=False,
                         help='Add player distances and explicit action angles relative to the attacked basket')
     parser.add_argument('--n-step', type=int, help='Poisson rate or fixed TD horizon in commands')
     parser.add_argument('--td-mode', choices=('poisson', 'legacy'),
@@ -164,14 +179,15 @@ def _train(argv, resources):
     parser.add_argument('--epsilon-start', type=float, default=1.0)
     parser.add_argument('--epsilon-end', type=float, default=0.2)
     parser.add_argument('--epsilon-decay-steps', type=int, default=10000)
-    parser.add_argument('--continuous-samples', type=int, default=4)
+    parser.add_argument('--continuous-samples', type=parse_sample_budget, default=4,
+                        help='Positive joint draw count or product for dimension-based sampling')
     parser.add_argument('--checkpoint-every', type=int, default=2000)
-    parser.add_argument('--match-logs', action='store_true',
+    parser.add_argument('--match-logs', action=argparse.BooleanOptionalAction, default=False,
                         help='Save per-game statistics and compressed command logs for training and evaluation')
     parser.add_argument('--eval-games', type=int, default=4,
                         help='Paired games at initialization, each checkpoint and the end (0 disables)')
     parser.add_argument('--eval-max-steps', type=int, help='Override the evaluation command cap')
-    parser.add_argument('--fast-training', action='store_true',
+    parser.add_argument('--fast-training', action=argparse.BooleanOptionalAction, default=False,
                         help='Use sampled TD and four trainer threads unless overridden')
     parser.add_argument('--sample-td', action=argparse.BooleanOptionalAction, default=None,
                         help='Sample one TD horizon per replay draw')
@@ -181,15 +197,24 @@ def _train(argv, resources):
     parser.add_argument('--setup-defense', type=Path, help='Frozen 5v5 post-setup value checkpoint')
     parser.add_argument('--setup-offense', type=Path, help='Optional frozen offensive proposal checkpoint')
     parser.add_argument('--setup-rounds', type=int, default=0, help='Alternating ascent and defensive response rounds')
-    parser.add_argument('--randomize-setup', action='store_true',
+    parser.add_argument('--randomize-setup', action=argparse.BooleanOptionalAction, default=False,
                         help='Redraft both teams and randomize half-court positions and matchups by episode seed')
     parser.add_argument('--timeout-score-pace-reward', action='store_true',
                         help='Reward the leader at the game clock limit using projected time to the target score')
     parser.add_argument('--score-shaping', type=float, default=0.0, metavar='SCALE',
                         help='Training reward per point of score margin, offset at game end (timed win, gamma=1)')
-    parser.add_argument('--hybrid-reward', action='store_true',
+    parser.add_argument('--hybrid-reward', action=argparse.BooleanOptionalAction, default=False,
                         help='Keep net-point rewards and add a signed win bonus plus the timed payoff at target score')
+    # Apply the preset only to omitted arguments, regardless of command-line order.
     args = parser.parse_args(argv)
+    if args.preset == '5v5':
+        parser.set_defaults(**FIVE_V_FIVE)
+        args = parser.parse_args(argv)
+    return parser, args
+
+
+def _train(argv, resources):
+    parser, args = training_arguments(argv)
     if args.restore_learner and not args.checkpoint:
         parser.error('--restore-learner requires --checkpoint')
     if args.eval_seed is None:
@@ -229,7 +254,7 @@ def _train(argv, resources):
     if not 0 <= args.shot_neutral_points <= 3:
         parser.error('shot-neutral-points must be in [0, 3]')
     for name in ('steps', 'n_step', 'batch_size', 'warmup', 'replay_capacity', 'update_every', 'target_interval',
-                 'epsilon_decay_steps', 'continuous_samples', 'checkpoint_every', 'torch_threads', 'env_workers', 'eval_workers',
+                 'epsilon_decay_steps', 'checkpoint_every', 'torch_threads', 'env_workers', 'eval_workers',
                  'terminal_replay_window', 'terminal_replay_capacity',
                  'scoring_replay_window', 'scoring_replay_capacity'):
         if getattr(args, name) < 1:
@@ -334,7 +359,9 @@ def _train(argv, resources):
     if args.history_rate:
         args.history_pool = (args.history_pool or DEFAULT_POOL).resolve()
         history = OpponentPool(args.history_pool, args.history_rate, args.seed + 15, encoder, model)
-        print(f'Historical opponents: {len(history.models)} frozen models, {args.history_rate:.0%} of episodes')
+        added = history.import_completed(args.output_dir.resolve().parent)
+        print(f'Historical opponents: {len(history.probabilities())} models ({added} imported), '
+              f'{args.history_rate:.0%} of episodes')
     if model.uses_match_clock != timed_match:
         parser.error('Checkpoint match-clock inputs do not match this training config')
     if model.uses_phase_budget != uses_phase_budget:
@@ -419,6 +446,9 @@ def _train(argv, resources):
         (args.output_dir/f'evaluation_{label}.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
         print(f"Evaluation {label}  W/L/T={result['wins']}/{result['losses']}/{result['truncated']} "
               f"net={result['mean_net_score']:+.2f} return={result['mean_episode_return']:+.3f}", flush=True)
+        if label != 'before' and history and learner.updates:
+            if history.add(learner.online, args.output_dir, step, result):
+                print(f'Added historical opponent at step {step}', flush=True)
 
     if args.eval_games:
         evaluate_weights('before')
@@ -473,15 +503,18 @@ def _train(argv, resources):
                     metrics.write(json.dumps(row)+'\n')
                     metrics.flush()
                     print(json.dumps(row), flush=True)
-                if step % args.checkpoint_every == 0:
+                checkpoint_due = step % args.checkpoint_every == 0
+                if checkpoint_due:
                     save_checkpoint(args.output_dir/f'step_{step:07d}.pt', learner, encoder, step, manifest)
-                    if args.eval_games and step < args.steps:
-                        evaluate_weights(f'step_{step:07d}')
+                if checkpoint_due and args.eval_games and step < args.steps:
+                    evaluate_weights(f'step_{step:07d}')
                 if report is not None:
                     episodes += 1
                     metrics.write(json.dumps(report)+'\n')
                     metrics.flush()
                     print(json.dumps(report), flush=True)
+        if args.eval_games:
+            evaluate_weights('after')
         status = 'completed'
     except BaseException as error:
         status = f'failed: {type(error).__name__}: {error}'
@@ -497,9 +530,8 @@ def _train(argv, resources):
         summary.update(replay_metrics())
         if history:
             summary['opponent_probabilities'] = history.probabilities()
+            summary['auto_enrollment'] = True
         (args.output_dir/'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
-    if args.eval_games:
-        evaluate_weights('after')
     print(f'Weights saved to {args.output_dir / "latest.pt"}', flush=True)
 
 

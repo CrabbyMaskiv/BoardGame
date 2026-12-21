@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import random
 
-from action_sampling import playable_templates, sample_continuous
+from action_sampling import parse_sample_budget, playable_templates, sample_continuous
 from environment import GameEnvironment
 from focus_plan import candidate_plans
 
@@ -43,13 +43,14 @@ def main():
     parser.add_argument('--policy', choices=['neural', 'random'], default='neural')
     parser.add_argument('--model-seed', type=int, default=0)
     parser.add_argument('--checkpoint', type=Path)
-    parser.add_argument('--continuous-samples', type=int, default=2)
+    parser.add_argument('--continuous-samples', type=parse_sample_budget, default=2,
+                        help='Positive joint draw count or product for dimension-based sampling')
     parser.add_argument('--torch-threads', type=int, default=1)
     args = parser.parse_args()
     if args.episodes < 1 or not -(2**31) <= args.seed <= 2**31 - args.episodes:
         parser.error('episodes must be positive and every episode seed must fit int32')
-    if args.continuous_samples < 1 or args.torch_threads < 1:
-        parser.error('continuous-samples and torch-threads must be positive')
+    if args.torch_threads < 1:
+        parser.error('torch-threads must be positive')
     if not 0 <= args.model_seed < 2**63:
         parser.error('model-seed must be in [0, 2**63)')
     if args.policy == 'random' and args.checkpoint:

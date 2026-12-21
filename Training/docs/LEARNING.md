@@ -9,17 +9,23 @@ Run this in PowerShell from the `Training` directory with [the neural network de
 ```powershell
 dotnet build ../Kernel/BoardGame.csproj
 
-$run = Get-Date -Format 'yyyyMMdd-HHmmss'
-python -u learn.py `
-  --config examples/race_to_11_5v5_config.json `
-  --checkpoint artifacts/learning/5v5-random-setup-002-timeout-pace/latest.pt `
-  --output-dir "artifacts/learning/5v5-hybrid-$run" `
-  --randomize-setup --hybrid-reward --gamma 1 --n-step 14 `
-  --steps 120000 --seed 20263111 `
-  --epsilon-start 1.0 --epsilon-end 0.2 --epsilon-decay-steps 120000 `
-  --env-workers 4 --torch-threads 1 `
-  --checkpoint-every 20000 --eval-games 8
+python -u learn.py --preset 5v5 --seed 20299111 `
+  --checkpoint artifacts/learning/5v5-random-setup-028-roles/step_0095000.pt `
+  --output-dir artifacts/learning/5v5-random-setup-029-roles
 ```
+
+The 5v5 preset uses the roles network, randomized setup, shot clock urgency,
+basket-relative inputs, hybrid rewards, both shaping potentials and match logs.
+It trains for 200,000 steps with Poisson TD (rate 14), gamma 0.999, learning
+rate 0.000005, batch size 128, warmup 10,000 and replay capacity 240,000.
+Epsilon decays from 0.20 to 0.10 over 120,000 steps. Four training workers and
+eight evaluation workers run 32 evaluation games every 5,000 steps with evaluation
+seed 21293111. An installed default historical pool activates at 20%.
+
+Explicit arguments override preset values in any order. For example, add
+`--history-rate 0.30`, `--steps 50000` or `--no-match-logs`. Omit the checkpoint
+to train from scratch. Without a preset the original CLI defaults still apply.
+Each run saves its resolved arguments in `manifest.json`.
 
 - `--steps` counts accepted commands across all games on all four workers. A defensive `proceed` advances the game clock by one second.
 - The neural candidate generator and random opponent sample directions uniformly over a full turn, including headings near zero. Distance and curvature retain their 10% safety margins. Use the new run's initial evaluation as the baseline when comparing checkpoints trained before this change.
@@ -31,7 +37,23 @@ python -u learn.py `
 - `--checkpoint` loads weights and starts a fresh optimizer, replay buffer, and exploration schedule. Omit this line to train from scratch.
 - New checkpoints record `court_frame=offense_positive_x_v1`. Compatible older weights without a frame tag load unchanged. Leftward possessions now use the rotated inputs, so repeat the initial evaluation before comparing results. Regenerate pre-encoded datasets and setup labels when migrating from world coordinates.
 - Add `--restore-learner` to a training checkpoint to restore the target network, Adam moments and cumulative update count as well. The CLI learning rate applies. Replay, current matches, random streams and local step numbering restart. Set the remaining step budget and epsilon schedule explicitly. Use a fresh training seed and set `--eval-seed` to the original first evaluation seed to keep the same evaluation matchups.
-- `--output-dir` must be new. The timestamp gives each run its own directory.
+- `--output-dir` must be new. Increment the run number and choose a fresh training seed for each experiment.
+
+## Epsilon exploration
+
+During an exploratory decision, the learner reserves 30% probability for `proceed`
+and chooses uniformly among its available focus plans. If only `proceed` is legal,
+it always advances the phase. Otherwise, the remaining 70% goes to player actions.
+
+1. Choose uniformly among players with a legal action.
+2. Choose uniformly among that player's feasible action IDs.
+3. For an action requiring a target, choose uniformly among its eligible players.
+4. Choose uniformly among the remaining encoded candidates. The configured
+   [continuous sampler](MODEL.md#action-selection) supplies the parameter sets.
+
+This keeps additional movement samples from increasing the probability of choosing
+the player or movement itself. Greedy decisions and Double DQN bootstrapping still
+score all candidates.
 
 ## Choosing the network
 
@@ -56,7 +78,7 @@ With the optional clock, phase budget, urgency, and basket features enabled, all
 
 ## CPU throughput
 
-For the accelerated 5v5 trainer, use `--architecture roles --fast-training --td-mode poisson --n-step 14`.
+For the accelerated 5v5 trainer, use `--preset 5v5`.
 The preset uses four trainer threads. Each time a row is sampled from any replay buffer,
 draw a positive Poisson horizon with rate 14 (redraw zeros). Cap it at the available
 commands before the episode boundary or training cutoff and at `--td-max-steps`
@@ -149,7 +171,7 @@ python -B opponents.py artifacts/learning/5v5-random-setup-027-roles artifacts/l
 Rank trained snapshots by mean episode return, then net score, on the shared paired
 evaluation games. Skip duplicate weights and zero-update warmups. These are historical
 scores against the random opponent. Older weights run in the current court frame.
-The five frozen copies and SQLite ratings live outside individual experiments in
+The initial five frozen copies and SQLite ratings live outside individual experiments in
 `artifacts/opponents`. Initialization refuses to overwrite a pool. To start another,
 use `--pool PATH` for initialization and `--history-pool PATH` in learn.py.
 
@@ -160,9 +182,29 @@ explicit pool retain pure self-play. One randomly assigned seat uses frozen gree
 actions for the entire game. The learner keeps epsilon exploration and stores both
 sides in acting-side replay. Evaluation still uses the fixed random opponent.
 
-Following [OpenAI Five, equation 14](https://arxiv.org/pdf/1912.06680#page=59),
-start all qualities at zero and draw i from softmax(q). On a learner win subtract
-0.01 / (N p_i) from q_i using the conditional probability at draw time. Historical
-wins, ties, timeouts and budget cutoffs leave quality unchanged. Membership stays
-fixed across runs. Episode records save the opponent, learner side, draw probability
-and outcome. The manifest and summary record starting and ending distributions.
+The pool uses the sampling rule from [OpenAI Five, equation 14](https://arxiv.org/pdf/1912.06680#page=59)
+with a project-specific defeat coefficient of 0.2. Initial opponents start at zero
+quality. Draw opponent i from softmax(q). On a learner win, subtract
+`0.2 / (N p_i)` from its quality using the pool size and conditional probability
+at draw time. The change applies only to future results. Historical
+wins, ties, timeouts and budget cutoffs leave quality unchanged. Episode records save
+the opponent, learner side, draw probability and outcome. The manifest and summary
+record starting and ending distributions.
+
+New opponents must achieve a mean net score of at least +4 against the fixed random
+opponent across the full evaluation, including timeouts. This applies to seeding,
+imports, regular checkpoints and final weights. Missing or disabled evaluations
+prevent admission. Existing pool members retain their ratings. Qualifying distinct
+trained checkpoints join at the current maximum quality. This uses the trainer's
+checkpoint interval as the publication cadence. Warmup snapshots without updates
+and identical weights are skipped. Each opponent file contains only online weights
+and model metadata. On startup the trainer also imports completed older runs in the
+same output parent that used this pool before automatic enrollment was introduced.
+
+The local storage policy retires an opponent when its sampling probability falls
+below 1% of the highest probability, equivalently when its quality trails the maximum
+by more than ln(100). This threshold is a project choice. Checks run on pool open
+and after learner wins. Only the pool copy is deleted. Original experiment checkpoints
+remain intact. A retired weight digest prevents automatic re-entry. A game already
+in progress keeps its own frozen model until it ends. Equally weighted opponents
+are retained regardless of pool size, so there is no hard disk limit.

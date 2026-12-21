@@ -65,6 +65,36 @@ class ModelTests(unittest.TestCase):
                 for option in options:
                     self.assertTrue(any(a['parameters'].get(spec['name']) == option for a in matching))
 
+    def test_product_move_budgets_include_defaults_and_cover_distinct_cells(self):
+        obs = copy.deepcopy(self.obs)
+        active = next(d for d in obs['feasible'] if d['side'] == obs['decision_side'])
+        move = next(t for t in active['actions'] if t['action_id'] == 'move'
+                    and any(p['name'] == 'angle' for p in t['parameters']))
+        active['actions'] = [move]
+        for accelerated, budget, distances in [(False, 80, 5), (True, 12, 6)]:
+            if accelerated:
+                move['parameters'] = [p for p in move['parameters'] if p['name'] != 'angle']
+                next(p for p in move['parameters'] if p['name'] == 'r')['optional'] = True
+            candidates = candidate_actions(obs, random.Random(42), 'product')
+            self.assertEqual(candidates, candidate_actions(obs, random.Random(42), 'product'))
+            self.assertEqual(len(candidates), budget)
+            self.assertEqual(sum('r' not in a['parameters'] for a in candidates), int(accelerated))
+            self.encoder.encode_actions(obs['state'], obs['feasible'], candidates, uses_basket_relative=True)
+            bins = {'dist': distances, 'r': 4, 'angle': 12}
+            cells = []
+            for a in candidates:
+                cell = []
+                for p in move['parameters']:
+                    name = p['name']
+                    if name in a['parameters']:
+                        fraction = (a['parameters'][name] - p['min']) / (p['max'] - p['min'])
+                        cell.append(int(fraction * bins[name]))
+                cells.append(tuple(cell))
+            self.assertEqual(len(set(cells)), budget)
+            for j, p in enumerate(move['parameters']):
+                self.assertEqual({row[j] for row in cells if j < len(row)}, set(range(bins[p['name']])))
+            self.assertEqual(len(candidate_actions(obs, random.Random(42), 6)), 12 if accelerated else 6)
+
     def test_spin_candidates_land_within_five_feet_for_both_policies(self):
         rng = random.Random(34)
         for side, basket in enumerate((40.75, -40.75)):
@@ -76,7 +106,8 @@ class ModelTests(unittest.TestCase):
                    'state': {'teams': [{'side': side, 'players': [{'position': pos}]}]}}
             for distance in (0, 1, 8, 9.999, 10, 10.001, 45):
                 pos.update(x=basket + (1 if side else -1) * distance, y=0)
-                for actions in (candidate_actions(obs, rng, 100), [random_action(obs, rng) for _ in range(100)]):
+                for actions in (candidate_actions(obs, rng, 100), candidate_actions(obs, rng, 'product'),
+                                [random_action(obs, rng) for _ in range(100)]):
                     angles = [a['parameters']['angle'] for a in actions if a['action_id'] == spin['action_id']]
                     self.assertEqual(bool(angles), distance <= 10)
                     if distance == 10:

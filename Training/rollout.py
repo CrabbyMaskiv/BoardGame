@@ -152,7 +152,7 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
             for slot, game in enumerate(slots[:batch_size]):
                 policy = model
                 if game.matchup and game.observation['decision_side'] != game.matchup.learner_side:
-                    policy = history.models[game.matchup.name]
+                    policy = game.matchup.policy
                     epsilons[slot] = 0.
                 groups.setdefault(policy, []).append(slot)
             indices = [None] * batch_size

@@ -16,18 +16,76 @@ import torch
 from torch import nn
 
 from encoder import Encoder
-from learn import main
+from learn import main, training_arguments
 from learning import (DoubleDQN, MultiStepReturns, ReplayBuffer, ScoringReplay, TerminalReplay,
-                      Transition, td_targets, encode_candidates, sample_batch, choose_index, choose_indices)
+                      Transition, td_targets, encode_candidates, exploration_index, sample_batch, choose_index, choose_indices)
 from model import create_model, load_model
 from rollout import Potentials, hybrid_reward, match_config, score_shaping
 from tests.paths import FIXTURES, TEST_OUTPUT, TRAINING_ROOT
 
 
 class LearningTests(unittest.TestCase):
+    def test_5v5_preset_and_overrides(self):
+        flags = ['--output-dir', 'unused']
+        _, plain = training_arguments(flags)
+        self.assertFalse(plain.shot_clock_urgency)
+        self.assertEqual(plain.steps, 12000)
+        _, args = training_arguments(flags + ['--steps', '80', '--preset', '5v5', '--no-match-logs'])
+        self.assertEqual(args.steps, 80)
+        self.assertFalse(args.match_logs)
+        self.assertTrue(args.shot_clock_urgency and args.basket_relative and args.fast_training)
+        self.assertEqual(args.config.name, 'race_to_11_5v5_config.json')
+        self.assertEqual((args.architecture, args.eval_games, args.gamma), ('roles', 32, .999))
+        for value, expected in [('product', 'product'), ('6', 6)]:
+            _, args = training_arguments(flags + ['--preset', '5v5', '--continuous-samples', value])
+            self.assertEqual(args.continuous_samples, expected)
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            training_arguments(flags + ['--continuous-samples', '0'])
+
+    def test_5v5_preset_manifest(self):
+        with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:
+            output = Path(directory)/'run'
+            with redirect_stdout(StringIO()):
+                main(['--preset', '5v5', '--output-dir', str(output), '--steps', '1',
+                      '--eval-games', '0', '--history-rate', '0'])
+            manifest = json.loads((output/'manifest.json').read_text())
+            args = manifest['arguments']
+            self.assertEqual((args['td_mode'], args['n_step'], args['td_max_steps']), ('poisson', 14, 32))
+            self.assertEqual(args['learning_rate'], 5e-6)
+            self.assertEqual(args['history_rate'], 0)
+            self.assertEqual(manifest['reward']['scheme'], 'hybrid')
+            self.assertEqual(manifest['model']['state_dim'], 2799)
+
     @classmethod
     def setUpClass(cls):
         torch.set_num_threads(1)
+
+    def test_actor_first_exploration_balances_unequal_candidate_counts(self):
+        first, second = (dict(side=0, index=i) for i in range(2))
+        plans = [dict(action_id='proceed', actor=None, parameters={'defense_foci': [i]}) for i in range(4)]
+        moves = [dict(action_id='move', actor=first, parameters={'angle': i / 80}) for i in range(80)]
+        steal = dict(action_id='steal', actor=first, parameters={})
+        shoot = dict(action_id='shoot', actor=second, parameters={})
+        candidates = plans + moves + [steal, shoot]
+        rng = random.Random(27)
+        draws = [exploration_index(candidates, rng, 1) for _ in range(10000)]
+        counts = np.bincount(draws, minlength=len(candidates))
+        # Each actor gets half the 70% player branch. Only the first has two types.
+        np.testing.assert_allclose([counts[:4].sum(), counts[4:-2].sum(), *counts[-2:]],
+                                   [3000, 1750, 1750, 3500], atol=150)
+        self.assertTrue((counts > 0).all())
+        self.assertIsNone(exploration_index(candidates, rng, 0))
+        self.assertEqual({exploration_index(plans, rng, 1) for _ in range(100)}, set(range(4)))
+
+    def test_exploration_selects_target_before_parameters(self):
+        rng = random.Random(35)
+        for action_id, field in [('pass', 'j'), ('matchup', 'target'), ('BoardGame.GravitySkill', 'defender')]:
+            # Deliberately give the second target more variants than the first.
+            candidates = [dict(action_id=action_id, actor=dict(side=0, index=0),
+                               parameters={field: dict(side=int(field != 'j'), index=target), 'angle': angle})
+                          for target, angle in [(1, 0), (2, 0), (2, 1), (2, 2), (2, 3)]]
+            draws = [exploration_index(candidates, rng, 1) for _ in range(4000)]
+            np.testing.assert_allclose(np.bincount(draws), [2000, 500, 500, 500, 500], atol=120)
 
     def test_grouped_scores_and_exploration_preserve_slot_order(self):
         model = create_model(21, uses_basket_relative=True)
@@ -35,7 +93,9 @@ class LearningTests(unittest.TestCase):
         groups = []
         lengths = [1, 8, 45, 16, 5]
         for n in lengths:
-            candidates = [{'action_id': 'proceed' if i == 0 else 'move'} for i in range(n)]
+            candidates = [dict(action_id='proceed', actor=None, parameters={})] + [
+                dict(action_id='move', actor=dict(side=0, index=i % 5), parameters={'dist': i / 10})
+                for i in range(1, n)]
             groups.append((rng.normal(size=model.STATE_DIM).astype('f'), candidates,
                            rng.normal(size=(n, model.ACTION_DIM)).astype('f')))
         states = torch.from_numpy(np.stack([x[0] for x in groups]))

@@ -267,12 +267,36 @@ def encode_candidates(observation, encoder, rng, samples, *, uses_match_clock=Fa
 
 
 def exploration_index(candidates, rng, epsilon):
-    if rng.random() < epsilon:
-        # Random exploration deliberately advances phases often enough to obtain outcomes.
-        if rng.random() < 0.3:
-            return rng.choice([i for i, a in enumerate(candidates) if a['action_id'] == 'proceed'])
-        return rng.randrange(len(candidates))
-    return None
+    """Explore uniformly by actor, action type, target and finally parameter set."""
+    if rng.random() >= epsilon:
+        return None
+
+    # Proceed is a team decision. Its focus plans share one probability budget.
+    proceed = [i for i, a in enumerate(candidates) if a['action_id'] == 'proceed']
+    if proceed and (len(proceed) == len(candidates) or rng.random() < 0.3):
+        return rng.choice(proceed)
+
+    actors = {}
+    for i, action in enumerate(candidates):
+        if action['action_id'] == 'proceed':
+            continue
+        actor = action['actor']
+        types = actors.setdefault((actor['side'], actor['index']), {})
+        types.setdefault(action['action_id'], []).append(i)
+    types = rng.choice(list(actors.values()))
+    indices = rng.choice(list(types.values()))
+
+    # These are the three player-reference fields emitted by SnapshotWriter.
+    targets = {}
+    for i in indices:
+        params = candidates[i]['parameters']
+        player = params.get('j') or params.get('target') or params.get('defender')
+        key = (player['side'], player['index']) if player else None
+        targets.setdefault(key, []).append(i)
+    if len(targets) > 1:
+        indices = rng.choice(list(targets.values()))
+    # Reuse the legal draws already encoded for this state, including optional defaults.
+    return rng.choice(indices)
 
 
 def choose_index(model, state, candidates, vectors, rng, epsilon):

@@ -15,7 +15,7 @@ See [learned half-court setups](docs/SETUP.md) to train, benchmark and deploy th
 
 ```powershell
 # Run dotnet build in Kernel first. Run this in Training with a new output directory.
-python learn.py --output-dir artifacts/learning/race-to-11-300s-001
+python -u learn.py --preset 5v5 --output-dir artifacts/learning/5v5-random-setup-001-roles
 ```
 
 ## Usage
