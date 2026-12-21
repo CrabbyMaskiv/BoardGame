@@ -1,0 +1,38 @@
+{
+  "status": "completed",
+  "steps": 64,
+  "updates": 7,
+  "episodes": 1,
+  "nonzero_reward_transitions": 0,
+  "score_events": 0,
+  "nonzero_training_reward_transitions": 64,
+  "replay_rows_added": 64,
+  "nonzero_replay_returns": 64,
+  "elapsed_seconds": 3.5127324929999872,
+  "last_update": {
+    "mean_td_steps": 10.0,
+    "loss": 0.0001773876865627244,
+    "q_mean": -0.00676964595913887,
+    "target_mean": 0.003415918443351984,
+    "td_abs_mean": 0.015097515657544136,
+    "gradient_norm_before_clip": 0.0816873162984848,
+    "updates": 7
+  },
+  "samples_drawn": 56,
+  "nonzero_samples_drawn": 0,
+  "td_horizon_draws": {
+    "7": 3,
+    "8": 7,
+    "9": 6,
+    "10": 11,
+    "11": 5,
+    "12": 4,
+    "13": 4,
+    "14": 2,
+    "15": 7,
+    "16": 3,
+    "17": 1,
+    "18": 2,
+    "19": 1
+  }
+}
