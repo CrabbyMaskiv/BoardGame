@@ -16,6 +16,8 @@ namespace BoardGame.Buffs
             _bonus = bonus;
         }
 
+        public int ActiveCount => (_modifier?.GetValue() ?? 0) != 0 ? 1 : 0;
+
         public void Attach(Player player)
         {
             if (_modifier != null) return;

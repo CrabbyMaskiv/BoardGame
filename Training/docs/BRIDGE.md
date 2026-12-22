@@ -143,5 +143,5 @@ python -m unittest discover -s tests -v
 Integration tests cover console and training parity, seeded replay, process isolation, positioning across possessions, invalid actions, scoring, termination and truncation, custom passes, encoder compatibility, and timeout shutdown.
 `PendingPass` retains the unresolved custom skill instance. Standard and custom passes share the same resolution path.
 
-The encoder omits some conditional buff states and pending skill identities, so observations may lack the Markov property.
+The encoder exposes buff activation but omits some pending skill identities, so observations may lack the Markov property.
 The bridge does not restore saved engine state. Training's `learning.py` and `learn.py` provide optimization and experience replay. See [learning design](LEARNING.md).

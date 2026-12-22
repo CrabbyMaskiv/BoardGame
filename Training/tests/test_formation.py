@@ -154,19 +154,51 @@ class FormationTests(unittest.TestCase):
         torch.testing.assert_close(u, v, atol=1e-6, rtol=0)
         torch.testing.assert_close(q, p, atol=1e-6, rtol=0)
 
+    def test_intrinsic_features_align_with_q(self):
+        from formation import IntrinsicPlayer
+        from encoder import PLAYER_FEATURES
+        from model import create_model
+        q = create_model(architecture='attention')
+        intrinsic = IntrinsicPlayer.from_gameplay(q.player)
+        self.assertFalse(any(p.requires_grad for p in intrinsic.parameters()))
+        raw = torch.zeros(1, 136)
+        raw[0,:10] = torch.tensor([.1,.2,.3,.4,.5,.6,.4,.8,.2,1.])
+        raw[0,-3:] = torch.tensor([2., .5, .8])
+        full = torch.zeros(1, 181)
+        full[0,19:25] = raw[0,:6]
+        full[0,6:9] = torch.tensor([.2,.4,.5])
+        full[0,18] = .2
+        full[0,len(PLAYER_FEATURES)] = 1
+        full[0,-7] = raw[0,-3]
+        torch.testing.assert_close(intrinsic(raw), q.player(full))
+
     def test_both_heads_train_and_reload(self):
+        for architecture in ('roles', 'attention'):
+            with self.subTest(architecture=architecture):
+                self.check_heads(architecture)
+
+    def check_heads(self, architecture):
         from unittest.mock import patch
         from encoder import Encoder
         from model import create_model, save_model
         with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as folder:
             root = Path(folder)
             q = root/'q.pt'
-            save_model(q, create_model(architecture='roles', uses_match_clock=True), Encoder())
+            teacher = create_model(architecture=architecture, uses_match_clock=True)
+            save_model(q, teacher, Encoder())
             for mode, params in [('defense', ['--q', str(q)]), ('offense', ['--defense', str(root/'defense')])]:
                 with patch('sys.argv', ['setup_train.py', mode, '--openings', '3', '--variants', '2',
                                         '--epochs', '2', '--out', str(root/mode), *params]):
                     main()
                 model = load_head(root/mode/'best.pt', mode)
                 self.assertTrue(all(not p.requires_grad for p in model.parameters()))
+                if architecture == 'attention':
+                    from formation import IntrinsicPlayer
+                    expected = IntrinsicPlayer.from_gameplay(teacher.player)
+                    for k, v in expected.state_dict().items():
+                        self.assertTrue(torch.equal(model.intrinsic.state_dict()[k], v))
+                    self.assertGreater(model.adapter.weight.count_nonzero(), 0)
+                else:
+                    self.assertIsNone(model.intrinsic)
                 with self.assertRaises(ValueError):
                     load_head(root/mode/'best.pt', 'offense' if mode == 'defense' else 'defense')

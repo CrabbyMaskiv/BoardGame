@@ -1,6 +1,6 @@
 # Training input encoder
 
-**Compatibility.** Training submits defensive foci together with `proceed`. Actions now have 104 features and `encoding_version=2`. Older checkpoints are incompatible. See [team focus plans](docs/PROCEED_FOCUS.md).
+**Compatibility.** Training submits defensive foci together with `proceed`. Encoding v3 uses two values per buff slot. The loader also accepts v2 checkpoints with the same action vocabulary. See [team focus plans](docs/PROCEED_FOCUS.md).
 
 Tests and fixed inputs live in `tests/`, documentation in `docs/`, and generated files in `artifacts/`.
 Run `python -m unittest discover -s tests -v` from this directory. See the [repository layout](../Kernel/docs/STRUCTURE.md) for details.
@@ -12,11 +12,6 @@ See the [model guide](docs/MODEL.md) for architecture and sizing and the [bridge
 
 By default, `learn.py` trains a policy to reach 11 points first within 300 game seconds. See [5v5 Double DQN training](docs/LEARNING.md) for the hybrid reward, training command, and evaluation metrics.
 See [learned half-court setups](docs/SETUP.md) to train, benchmark and deploy the two optional formation value heads.
-
-```powershell
-# Run dotnet build in Kernel first. Run this in Training with a new output directory.
-python -u learn.py --preset 5v5 --output-dir artifacts/learning/5v5-random-setup-001-roles
-```
 
 ## Usage
 
@@ -63,8 +58,8 @@ The encoder uses `court_frame=offense_positive_x_v1`. Both teams are represented
 | player_mask | [10] | Player presence |
 | relations | [10,10,2] | Directed matchups and pending passes |
 | skills | [10,46,2] | Ownership and intrinsic availability before turn filtering |
-| buffs | [10,27,5] | Instance count by type, stacking flag, total stacks/3, timer flag, maximum refreshes left/10 |
-| state_flat | [2784] | The six preceding blocks flattened and concatenated in order |
+| buffs | [10,29,2] | Attached instances and active effects per slot |
+| state_flat | [2014] | The six preceding blocks flattened and concatenated in order |
 | action | [104] | Concrete action vector, emitted only with --action |
 | action_mask | [6,48] | Executable actor/action pairs, with slot six reserved for no actor |
 | target_mask | [6,48,10] | Allowed targets |
@@ -73,7 +68,7 @@ The encoder uses `court_frame=offense_positive_x_v1`. Both teams are represented
 | parameter_bounds | [6,48,3,4] | Minimum, maximum, and endpoint inclusion flags for dist/r/angle in original units |
 | focus_options | [6,48,4] | Legal Mark/BoxOut/Help/Gamble choices |
 
-Constraint arrays support candidate generation and filtering outside `state_flat`. Feed either the flattened state or its component blocks to avoid duplication. A state and action together contain 2,888 values. Add a leading B dimension for batches.
+Constraint arrays support candidate generation and filtering outside `state_flat`. Feed either the flattened state or its component blocks to avoid duplication. A state and action together contain 2,118 values. Add a leading B dimension for batches.
 
 `action` contains, in order, a 48-way action one-hot, a 6-way actor one-hot, an 11-way target one-hot (last means none), `[dist/20,r/0.1,sin(angle),cos(angle)]`, four parameter presence flags, a 4-way focus one-hot, `[enabled,enabled_present]`, and five team slots of `[present,Mark,BoxOut,Help,Gamble]`.
 
@@ -90,7 +85,7 @@ encoder = Encoder()
 state, feasible = encoder.load(r"D:\Board Game\Kernel")
 arrays = encoder.encode(state, feasible)
 tensors = to_torch(arrays)
-x = tensors["state_flat"].unsqueeze(0)  # [1,2784]
+x = tensors["state_flat"].unsqueeze(0)  # [1,2014]
 
 # Read an archive directly without pickle.
 with np.load("artifacts/encoder/encoded.npz", allow_pickle=False) as archive:
@@ -103,7 +98,8 @@ with np.load("artifacts/encoder/encoded.npz", allow_pickle=False) as archive:
 
 - `vocabulary.json` defines a fixed registry. Never sort skills by their occurrence in a match. The 46 skills comprise 10 built-in commands and 36 fully qualified skill classes available for custom registration. Adding focus and proceed yields 48 actions. Built-in and custom entries remain distinct even when their names match.
 - New skills, buffs, or larger rosters require explicit vocabulary, encoding version, and model changes. Unknown types, excess players, empty-slot references, nonfinite values, and mixed snapshots raise errors.
-- Each player has one slot per buff type. The encoder rejects duplicate instances to preserve individual durations. Supporting duplicates requires instance-level encoding.
+- The first 27 slots follow the buff vocabulary. Slot 27 holds temporary matchup discounts separately from permanent ones. Slot 28 holds pocket passes with two refreshes left. The original pocket pass slot holds one refresh. Counts add across instances in each slot.
+- The Kernel reports `active_count` using each effect's own condition or contest context. Always eligible effects contribute one per instance. Streak Shooter contributes its stack count. Older snapshots lack activation flags, so the encoder falls back to stacks or one per attached instance. Rebuild the Kernel for accurate activation.
 - The action encoder checks required fields, intervals, enums, targets, and booleans. It cannot predict paths or random outcomes.
-- Some internal state, including conditional buff activation, remains hidden. The observation may lack the Markov property. Record reward, next state, and termination flags separately.
+- Some internal state, including pending skill identities, remains hidden. The observation may lack the Markov property. Record reward, next state, and termination flags separately.
 - The two `tests/fixtures/side_*` cases show different perspectives of one test situation. They do not form a trajectory. Run `dotnet run --project tests/BoardGame.Tests.csproj` in Kernel to regenerate `artifacts/tests/snapshots/side_*` for inspection.

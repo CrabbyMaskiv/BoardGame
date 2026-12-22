@@ -5,6 +5,7 @@ from collections import Counter, deque
 from dataclasses import dataclass
 import copy
 import random
+from time import perf_counter
 
 import numpy as np
 import torch
@@ -13,6 +14,7 @@ from torch import nn
 from encoder import encode_observation_state
 from policy import candidate_actions
 from model import candidate_scores
+from candidate_batch import CandidateBatch, action_tensor, pack_actions
 
 
 @dataclass
@@ -21,7 +23,7 @@ class Transition:
     action: np.ndarray
     reward: float
     next_state: np.ndarray
-    next_actions: np.ndarray
+    next_actions: np.ndarray | CandidateBatch
     same_side: bool
     terminated: bool
     truncated: bool
@@ -242,12 +244,15 @@ def td_targets(rewards, next_values, same_side, done, gamma):
     return rewards + gamma * (~done).float() * sign * next_values
 
 
-def encode_candidates(observation, encoder, rng, samples, *, uses_match_clock=False, uses_phase_budget=False,
+def encode_candidates(observation, encoder, rng, samples, *, compact=False, timer=None, uses_match_clock=False, uses_phase_budget=False,
                       uses_shot_clock_urgency=False, uses_basket_relative=False):
     # At a time-limit cutoff decision_side is null, but final state/templates are retained.
     view = dict(observation, decision_side=observation['state']['current_turn_side'])
     state, feasible = view['state'], view['feasible']
-    candidates = candidate_actions(view, rng, samples)
+    candidates = (timer.call('generation', candidate_actions, view, rng, samples) if timer
+                  else candidate_actions(view, rng, samples))
+    if timer:
+        started = perf_counter()
     # Remove only provably redundant base focus setters, not tactics with delayed effects.
     filtered = []
     for action in candidates:
@@ -262,7 +267,13 @@ def encode_candidates(observation, encoder, rng, samples, *, uses_match_clock=Fa
                                       uses_phase_budget=uses_phase_budget,
                                       uses_shot_clock_urgency=uses_shot_clock_urgency,
                                       uses_basket_relative=uses_basket_relative)
-    actions = encoder.encode_actions(state, feasible, filtered, uses_basket_relative=uses_basket_relative)
+    if samples == 'product':
+        packed = pack_actions(encoder, state, feasible, filtered, uses_basket_relative)
+        actions = packed if compact else packed.numpy()
+    else:
+        actions = encoder.encode_actions(state, feasible, filtered, uses_basket_relative=uses_basket_relative)
+    if timer:
+        timer.seconds['encoding'] += perf_counter() - started
     return vector, filtered, actions
 
 
@@ -299,18 +310,43 @@ def exploration_index(candidates, rng, epsilon):
     return rng.choice(indices)
 
 
+def _group_argmax(scores, lengths, *, absolute=False):
+    """Return first-max indices without a host round trip per group."""
+    if len(lengths) == 1:
+        return scores.argmax().reshape(1)
+    sizes = torch.as_tensor(lengths, device=scores.device)
+    ends = sizes.cumsum(0)
+    starts = ends - sizes
+    # Repeat the final legal score for padding. Argmax selects the first tie.
+    columns = torch.arange(max(lengths), device=scores.device)
+    positions = torch.minimum(starts[:, None] + columns, (ends - 1)[:, None])
+    best = scores[positions].argmax(1)
+    return best + starts if absolute else best
+
+
+def _greedy_indices(scores, lengths):
+    if scores.is_cuda:
+        indices = _group_argmax(scores, lengths)
+        # Transfer the validity flag alongside the decisions for the CPU simulator.
+        valid, *choices = torch.cat((scores.isfinite().all().reshape(1).long(), indices)).tolist()
+        if not valid:
+            raise ValueError('Non-finite action scores')
+        return choices
+    if not torch.isfinite(scores).all():
+        raise ValueError('Non-finite action scores')
+    return [int(group.argmax()) for group in scores.split(lengths)]
+
+
 def choose_index(model, state, candidates, vectors, rng, epsilon):
     index = exploration_index(candidates, rng, epsilon)
     if index is not None:
         return index
     device = next(model.parameters()).device
     with torch.no_grad():
-        actions = torch.from_numpy(vectors).to(device)
-        states = torch.from_numpy(state).to(device).unsqueeze(0)
+        actions = action_tensor([vectors], device)
+        states = torch.from_numpy(state).to(device, non_blocking=True).unsqueeze(0)
         values = candidate_scores(model, states, actions, [len(vectors)])
-        if not torch.isfinite(values).all():
-            raise ValueError('Non-finite action scores')
-        return int(values.argmax().item())
+        return _greedy_indices(values, [len(vectors)])[0]
 
 
 @torch.no_grad()
@@ -321,15 +357,13 @@ def choose_indices(model, observations, rng, epsilons):
     greedy = [i for i, index in enumerate(indices) if index is None]
     if greedy:
         device = next(model.parameters()).device
-        states = torch.from_numpy(np.stack([observations[i][0] for i in greedy])).to(device)
+        states = torch.from_numpy(np.stack([observations[i][0] for i in greedy])).to(device, non_blocking=True)
         groups = [observations[i][2] for i in greedy]
-        actions = torch.from_numpy(np.concatenate(groups)).to(device)
+        actions = action_tensor(groups, device)
         lengths = [len(group) for group in groups]
         scores = candidate_scores(model, states, actions, lengths)
-        if not torch.isfinite(scores).all():
-            raise ValueError('Non-finite action scores')
-        for i, values in zip(greedy, scores.split(lengths)):
-            indices[i] = int(values.argmax())
+        for i, choice in zip(greedy, _greedy_indices(scores, lengths), strict=True):
+            indices[i] = choice
     return indices
 
 
@@ -369,24 +403,29 @@ class DoubleDQN:
         lengths = [len(batch[i].next_actions) for i in live]
         if min(lengths) < 1:
             raise ValueError('Non-terminal transition has no bootstrap candidates')
-        states = torch.from_numpy(np.stack([batch[i].next_state for i in live])).to(device)
-        actions = torch.from_numpy(np.concatenate([batch[i].next_actions for i in live])).to(device)
+        states = torch.from_numpy(np.stack([batch[i].next_state for i in live])).to(device, non_blocking=True)
+        actions = action_tensor([batch[i].next_actions for i in live], device)
         with torch.no_grad():
             scores = candidate_scores(self.online, states, actions, lengths)
-            best, offset = [], 0
-            for length in lengths:
-                best.append(offset + int(scores[offset:offset+length].argmax()))
-                offset += length
-            values[live] = self.target(states, actions[best])
+            if scores.is_cuda:
+                best = _group_argmax(scores, lengths, absolute=True)
+                chosen = actions.index_select(0, best)
+            else:
+                best, offset = [], 0
+                for length in lengths:
+                    best.append(offset + int(scores[offset:offset+length].argmax()))
+                    offset += length
+                chosen = actions[best]
+            values[live] = self.target(states, chosen)
         return values
 
     def targets(self, batch):
         device = next(self.online.parameters()).device
-        rewards = torch.tensor([t.training_reward for t in batch], dtype=torch.float32, device=device)
-        same = torch.tensor([t.same_side for t in batch], dtype=torch.bool, device=device)
-        done = torch.tensor([self.is_terminal(t) for t in batch], dtype=torch.bool, device=device)
-        discounts = torch.tensor([self.gamma ** t.steps for t in batch], dtype=torch.float32, device=device)
-        return td_targets(rewards, self.next_values(batch), same, done, discounts).detach()
+        # Stage all four fields in a single host buffer for one GPU transfer.
+        fields = np.asarray([(t.training_reward, t.same_side, self.is_terminal(t), self.gamma ** t.steps)
+                             for t in batch], dtype=np.float32)
+        rewards, same, done, discounts = torch.from_numpy(fields).to(device, non_blocking=True).unbind(1)
+        return td_targets(rewards, self.next_values(batch), same.bool(), done.bool(), discounts).detach()
 
     def _sampled_loss(self, predicted, batch, metrics):
         # Select a whole transition so the sign, terminal flag, reward, and bootstrap all agree.
@@ -408,8 +447,8 @@ class DoubleDQN:
 
     def update(self, batch):
         device = next(self.online.parameters()).device
-        states = torch.from_numpy(np.stack([t.state for t in batch])).to(device)
-        actions = torch.from_numpy(np.stack([t.action for t in batch])).to(device)
+        states = torch.from_numpy(np.stack([t.state for t in batch])).to(device, non_blocking=True)
+        actions = torch.from_numpy(np.stack([t.action for t in batch])).to(device, non_blocking=True)
         predicted = self.online(states, actions)
         weight = self.one_step_weight
         metrics = {}
@@ -449,6 +488,8 @@ class DoubleDQN:
         self.updates += 1
         if self.updates % self.target_interval == 0:
             self.target.load_state_dict(self.online.state_dict())
-        return {**metrics, 'loss': float(loss.detach()), 'q_mean': float(predicted.detach().mean()),
-                'target_mean': float(targets.mean()), 'td_abs_mean': float((targets-predicted.detach()).abs().mean()),
-                'gradient_norm_before_clip': float(norm), 'updates': self.updates}
+        diagnostics = torch.stack((loss.detach(), predicted.detach().mean(), targets.mean(),
+                                   (targets-predicted.detach()).abs().mean(), norm)).tolist()
+        metrics.update(zip(('loss', 'q_mean', 'target_mean', 'td_abs_mean', 'gradient_norm_before_clip'),
+                           diagnostics, strict=True))
+        return {**metrics, 'updates': self.updates}

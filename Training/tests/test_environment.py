@@ -456,7 +456,7 @@ class EnvironmentTests(unittest.TestCase):
             player = obs['state']['teams'][side]['players'][0]
             self.assertTrue(player['is_passing'])
             self.assertEqual(player['pass_target'], {'side': side, 'index': 1})
-            self.assertEqual(encoder.encode(obs['state'], obs['feasible'])['state_flat'].shape, (2784,))
+            self.assertEqual(encoder.encode(obs['state'], obs['feasible'])['state_flat'].shape, (2014,))
             env.step(PROCEED)
             obs, *_ = env.step(PROCEED)
             self.assertIn('throws a pocket pass', env.recent_logs)

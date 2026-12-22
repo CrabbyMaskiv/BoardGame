@@ -22,7 +22,7 @@ class SharedPlayerTests(unittest.TestCase):
         self.encoder = Encoder()
         rng = torch.Generator().manual_seed(33)
         self.states = torch.rand(3, self.model.STATE_DIM, generator=rng)
-        self.parts = self.states[:, :2784].split(self.model.state_widths, dim=1)
+        self.parts = self.states[:, :2014].split(self.model.state_widths, dim=1)
         _, players, mask, relations, _, _ = self.parts
         self.parts[0][:, 2] = 0
         mask.fill_(1)
@@ -49,7 +49,7 @@ class SharedPlayerTests(unittest.TestCase):
         def reorder(x):
             return x.reshape(3, 10, -1)[:, order].flatten(1)
         states = torch.cat((glob, reorder(players), mask[:, order], self.links[:, order][:, :, order].flatten(1),
-                            reorder(skills), reorder(buffs), self.states[:, 2784:-10],
+                            reorder(skills), reorder(buffs), self.states[:, 2014:-10],
                             self.states[:, -10:][:, order]), dim=1)
         actions = self.actions.clone()
         actions[:, 48:53] = self.actions[:, 48:53][:, own]
@@ -115,7 +115,7 @@ class SharedPlayerTests(unittest.TestCase):
                                add_basket_relative=True)
             self.assertIsInstance(model, SharedPlayerQNetwork)
             self.assertIs(type(model), type(original))
-            expected = original(self.states[:, :2787], self.actions[:, :104])
+            expected = original(self.states[:, :2017], self.actions[:, :104])
             torch.testing.assert_close(model(self.states, self.actions), expected)
             upgraded = Path(tmp) / 'extra.pt'
             save_model(upgraded, model, self.encoder)
@@ -165,3 +165,57 @@ class RolePlayerTests(SharedPlayerTests):
         h = self.model._contextualize(base, links, mask.unsqueeze(2), glob)
         self.assertFalse(torch.allclose(h[0, 7], h[1, 7]))
         self.assertFalse(torch.allclose(h[0, 7], h[2, 7]))
+
+
+class AttentionTests(RolePlayerTests):
+    architecture = 'attention'
+
+    def setUp(self):
+        super().setUp()
+        # Exercise the inherited permutation, routing, grouping and padding checks after learning.
+        with torch.no_grad():
+            for block in self.blocks():
+                block.output.weight.normal_(0, .03)
+
+    def blocks(self):
+        m = self.model
+        return (m.attack_cross, m.defense_cross, m.attack_self, m.defense_self)
+
+    def test_upgrade_and_first_two_updates(self):
+        old = create_model(12, architecture='roles', uses_match_clock=True, uses_phase_budget=True,
+                           uses_shot_clock_urgency=True, uses_basket_relative=True)
+        with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as tmp:
+            path = Path(tmp)/'old.pt'
+            save_model(path, old, self.encoder)
+            self.model = load_model(path, self.encoder, add_attention=True)
+        m = self.model
+        self.assertEqual(sum(p.numel() for p in m.parameters()), 491683)
+        for name, value in old.state_dict().items():
+            self.assertTrue(torch.equal(value, m.state_dict()[name]))
+        self.assertTrue(torch.equal(m(self.states, self.actions), old(self.states, self.actions)))
+        opt = torch.optim.Adam(m.parameters(), lr=1e-3)
+        for step in range(2):
+            opt.zero_grad()
+            m(self.states, self.actions).sum().backward()
+            for block in self.blocks():
+                self.assertGreater(block.output.weight.grad.abs().sum(), 0)
+                if step:
+                    self.assertGreater(block.query.weight.grad.abs().sum(), 0)
+                    self.assertGreater(block.key_value.weight.grad.abs().sum(), 0)
+            opt.step()
+
+    def test_teammate_mask_and_single_player(self):
+        layer = self.model.attack_self
+        x = torch.randn(1, 5, 128)
+        allowed = self.model.teammates[None] & torch.tensor([True, True, False, False, False])
+        actual = layer(x, x, allowed)
+        # Exactly one other teammate for each present player. Self and padding cannot contribute.
+        values = layer.key_value(x[:, [1, 0]]).chunk(2, -1)[1]
+        torch.testing.assert_close(actual[:, :2], x[:, :2] + layer.output(values))
+        allowed[:, :, 1] = False
+        torch.testing.assert_close(layer(x, x, allowed)[:, 0], x[:, 0])
+        self.parts[2][:, 1:] = 0
+        self.parts[2][:, 5] = 1
+        self.model(self.states, self.actions).sum().backward()
+        for p in self.model.parameters():
+            self.assertTrue(p.grad.isfinite().all())

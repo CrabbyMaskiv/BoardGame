@@ -9,22 +9,22 @@ Run this in PowerShell from the `Training` directory with [the neural network de
 ```powershell
 dotnet build ../Kernel/BoardGame.csproj
 
-python -u learn.py --preset 5v5 --seed 20299111 `
+python -u learn.py --config examples/race_to_11_5v5_config.json --architecture roles `
   --checkpoint artifacts/learning/5v5-random-setup-028-roles/step_0095000.pt `
-  --output-dir artifacts/learning/5v5-random-setup-029-roles
+  --output-dir artifacts/learning/5v5-random-setup-029-roles `
+  --steps 200000 --seed 20299111 --eval-seed 21293111 `
+  --randomize-setup --hybrid-reward --shot-clock-urgency --basket-relative `
+  --gamma 0.999 --n-step 14 --position-potential 0.02 --shot-potential 0.02 `
+  --learning-rate 5e-6 --batch-size 128 --warmup 10000 --replay-capacity 240000 `
+  --scoring-replay-samples 8 --scoring-events-per-slot 16 `
+  --terminal-replay-samples 8 --terminal-games-per-slot 4 `
+  --epsilon-start 0.20 --epsilon-end 0.10 --epsilon-decay-steps 120000 `
+  --fast-training --env-workers 4 --eval-workers 8 `
+  --checkpoint-every 5000 --eval-games 32 --match-logs
 ```
 
-The 5v5 preset uses the roles network, randomized setup, shot clock urgency,
-basket-relative inputs, hybrid rewards, both shaping potentials and match logs.
-It trains for 200,000 steps with Poisson TD (rate 14), gamma 0.999, learning
-rate 0.000005, batch size 128, warmup 10,000 and replay capacity 240,000.
-Epsilon decays from 0.20 to 0.10 over 120,000 steps. Four training workers and
-eight evaluation workers run 32 evaluation games every 5,000 steps with evaluation
-seed 21293111. An installed default historical pool activates at 20%.
-
-Explicit arguments override preset values in any order. For example, add
-`--history-rate 0.30`, `--steps 50000` or `--no-match-logs`. Omit the checkpoint
-to train from scratch. Without a preset the original CLI defaults still apply.
+The example uses run 028 as a starting point. Choose a new output directory
+and omit `--checkpoint` if you want to train from scratch.
 Each run saves its resolved arguments in `manifest.json`.
 
 - `--steps` counts accepted commands across all games on all four workers. A defensive `proceed` advances the game clock by one second.
@@ -38,6 +38,12 @@ Each run saves its resolved arguments in `manifest.json`.
 - New checkpoints record `court_frame=offense_positive_x_v1`. Compatible older weights without a frame tag load unchanged. Leftward possessions now use the rotated inputs, so repeat the initial evaluation before comparing results. Regenerate pre-encoded datasets and setup labels when migrating from world coordinates.
 - Add `--restore-learner` to a training checkpoint to restore the target network, Adam moments and cumulative update count as well. The CLI learning rate applies. Replay, current matches, random streams and local step numbering restart. Set the remaining step budget and epsilon schedule explicitly. Use a fresh training seed and set `--eval-seed` to the original first evaluation seed to keep the same evaluation matchups.
 - `--output-dir` must be new. Increment the run number and choose a fresh training seed for each experiment.
+
+### Buff checkpoint compatibility
+
+Frozen v2 policies and `--restore-learner` use the original input layer. An adapter reconstructs the old five channels from v3 counts, preserving the original stack scaling and maximum timer. Restored learners retain the old feature set and optimizer. The loader leaves pool files and ratings untouched.
+
+A weights-only warm start projects the first layer onto the compact slots. Newly observable activations start with zero weight. For repeated timed effects of one type the projection adds each timer contribution, so scores can differ from the old maximum-timer formula. Regenerate pre-encoded datasets for the new state width.
 
 ## Epsilon exploration
 
@@ -57,30 +63,89 @@ score all candidates.
 
 ## Choosing the network
 
-For a fresh comparison, omit `--checkpoint` and use separate output directories. Keep the seeds, Kernel build, setup, training schedule, and evaluation settings identical. With a checkpoint, the trainer reads its architecture and rejects a conflicting explicit choice.
+For a fresh comparison, omit `--checkpoint` and use separate output directories. Keep the seeds, Kernel build, setup, training schedule, and evaluation settings identical. The trainer reads the saved architecture by default. The supported architecture change is a weights-only upgrade from `roles` to `attention`.
 
-With the optional clock, phase budget, urgency, and basket features enabled, all networks accept 2,799 state values and 106 action values.
+With the optional clock, phase budget, urgency, and basket features enabled, all networks accept 2,029 state values and 106 action values.
 
 | Training option | Player encoding | Q head hidden widths | Trainable parameters |
 | --- | --- | --- | ---: |
-| `--architecture mlp` (default) | Flat state and action | 256, 128 | 776,961 |
-| `--architecture shared` | Shared player and matchup layers | 256, 128 | 336,801 |
-| `--architecture roles` | Two shared layers and two layers specific to offense or defense | 256, 128, 128 | 436,001 |
+| `--architecture mlp` (default) | Flat state and action | 256, 128 | 579,841 |
+| `--architecture shared` | Shared player and matchup layers | 256, 128 | 326,945 |
+| `--architecture roles` | Two shared layers and two layers specific to offense or defense | 256, 128, 128 | 426,145 |
+| `--architecture attention` | Role networks with independent cross-attention and teammate attention for each team | 256, 128, 128 | 491,683 |
 
 ### Player encoders
 
-- The `shared` model uses the same 258 to 128 projection for each occupied player slot. A second shared layer combines that result with the assigned opponent's first projection, producing 128 values.
-- The `roles` model first maps every player through 258 → 128 → 128. Team possession determines which independent 257 → 128 → 128 branch runs, including during defensive actions. Each hidden layer uses ReLU.
+- The `shared` model uses the same 181 to 128 projection for each occupied player slot. A second shared layer combines that result with the assigned opponent's first projection, producing 128 values.
+- The `roles` model first maps every player through 181 → 128 → 128. Team possession determines which independent 257 → 128 → 128 branch runs, including during defensive actions. Each hidden layer uses ReLU.
 - An attacker receives their own features, the mean features of assigned defenders, and the assigned defender count divided by five. This count includes distant defenders. A defender receives their own features, the assigned attacker's features, and an assignment flag. Missing assignments contribute zeros. Only links from the current defense to the current offense count.
 - The scoring head receives six 128-value vectors for the actor, action target, ball handler, pending pass receiver, own team mean, and opposing team mean. Absent roles contribute zeros. Each team mean includes all present players on that side.
 - The game context and action each contribute 64 values. Player indices select embeddings. Defensive focus choices are paired with their defenders before averaging. Reordering players and all corresponding references preserves scores up to floating-point rounding.
-- Both player models map 896 inputs to one Q value with the hidden widths shown above. Both use mean pooling without attention or max pooling.
+- All player models pool the updated team embeddings by masked mean and map 896 inputs to one Q value.
+
+### Attention and checkpoint upgrades
+
+Use `--architecture attention` with a fresh run or an existing `--checkpoint` from the roles architecture. Omit `--restore-learner` on the first upgrade so Adam starts with the expanded parameter set. Later runs detect attention checkpoints automatically and support learner restoration. Existing runs keep their selected architecture.
+
+After explicit matchup processing, both teams read their opponents simultaneously. Each direction learns a separate bias on the current defender-to-attacker links. Next each team attends to its own updated teammates, excluding the player itself. All four modules exclude padding and have independent projections with four heads of width eight. Their zero-initialized output projections preserve the original scores on upgrade. Attention runs once per state, shared across its candidate commands.
+
+For a short isolated CPU check from Training, set `$q` to a compatible roles checkpoint and use a fresh output directory.
+
+```powershell
+python -B -u learn.py --config examples/race_to_11_5v5_config.json --architecture attention `
+  --checkpoint $q --device cpu --output-dir artifacts/tests/attention-check --history-rate 0 `
+  --randomize-setup --hybrid-reward --fast-training --torch-threads 4 --env-workers 4 `
+  --steps 1000 --warmup 128 --batch-size 128 --update-every 30 --target-interval 33 `
+  --learning-rate 5e-6 --gamma 0.999 --n-step 12 --td-mode poisson --td-max-steps 32 `
+  --continuous-samples product --shot-clock-urgency --basket-relative --eval-games 0
+```
+
+## Device selection
+
+Training defaults to `--device auto`. PyTorch uses CUDA when available and CPU otherwise. Select a GPU runtime in Colab before running the fixed notebook. Use `--device cuda` to fail early if CUDA is unavailable, or `--device cpu` for CPU-only runs. Check `device` and `gpu` in the gameplay manifest. The Kernel, replay storage and parallel evaluation workers stay on CPU. Small jobs can be faster on CPU.
+
+## Candidate batches and timing
+
+With `--continuous-samples product`, the sampler caches grid positions and applies
+the original shuffled axes. It draws jitter from the same Python RNG in row order,
+skipping trailing defaults. NumPy computes ranges and wrapped world angles in
+float64. The simulator receives the same action dictionaries in the same order.
+
+Candidates that vary only by continuous parameters share a prototype. Compact
+rows hold a prototype index, distance, curvature, angle, basket bearing and court
+sign. Missing parameters use NaN internally. Expansion writes zero and clears the
+presence mask. Explicit zero retains its mask. CPU training expands with NumPy.
+CUDA training stores compact next actions in host replay and expands decision and
+replay batches on the device before scoring. Selected actions stay dense.
+Fixed-count sampling keeps the original dense encoder.
+
+The training log reports cumulative `timing.seconds` and `timing.share_pct` every
+250 steps. Each `timing_XXXXXXX.json` covers training through that step before
+saving the checkpoint. The final `summary.json` includes final evaluation and
+weight saving. Installation, initial weight saving and GitHub uploads are excluded.
+
+| Stage | Included work |
+| --- | --- |
+| generation | Legal actions, parameter sampling and deduplication |
+| encoding | Focus filtering, observation features, packing or CPU expansion |
+| simulation_wait | Step submission and blocking for Kernel results |
+| reset | Submitting and waiting for new games |
+| inference | Exploration, action selection and transfers |
+| sampling | Replay draws |
+| update | TD targets, forward and backward passes, and the optimizer |
+| evaluation | Full evaluation rounds, including simulation and inference |
+| checkpoint | Local saves of numbered and final weights |
+| other | Replay insertion, reward processing, logging and remaining host work |
+
+CUDA events measure `cuda_expansion_ms` within inference and updates. Exclude this
+nested interval when summing wall times. Stage times include waits for device
+results. Simulation that overlaps encoding does not count toward simulation wait.
 
 ## CPU throughput
 
-For the accelerated 5v5 trainer, use `--preset 5v5`.
-The preset uses four trainer threads. Each time a row is sampled from any replay buffer,
-draw a positive Poisson horizon with rate 14 (redraw zeros). Cap it at the available
+`--fast-training` uses four trainer threads and enables sampled TD by default.
+In the example above, each replay draw uses a positive Poisson horizon with
+rate 14 (redraw zeros). Cap it at the available
 commands before the episode boundary or training cutoff and at `--td-max-steps`
 (default max(32, twice the rate)). The cap delays insertion until the window is full
 or the episode ends. Overlapping windows reference the same raw transitions.
@@ -97,7 +162,7 @@ the previous mixture for reproducibility. Use `--td-mode legacy --sample-td --n-
 --one-step-weight 0.3` to reproduce the old sampler. Explicit Poisson mode rejects
 mixed weights and `--no-sample-td`.
 
-Grouped candidate scoring always reuses projections, including when loading older checkpoints. For `shared` and `roles`, the Q head projects shared features once per state and actor and target features once per player before gathering candidates. The bias is added once. The network weights and input format stay unchanged.
+Grouped candidate scoring always reuses projections, including when loading older checkpoints. For `shared`, `roles` and `attention`, the Q head projects shared features once per state and actor and target features once per player before gathering candidates. The bias is added once. The network weights and input format stay unchanged.
 
 With `--env-workers 4`, the trainer gathers each group of matches in slot order, draws exploration decisions in that order and scores the remaining decisions in one batch. The MLP projects each state once in its first linear layer. The shared model computes the player embeddings, team means, and game context once per state across all candidate actions. Both paths also apply to Double DQN target selection at both horizons. Floating-point rounding can change close action rankings and subsequent trajectories.
 
@@ -177,8 +242,8 @@ use `--pool PATH` for initialization and `--history-pool PATH` in learn.py.
 
 With the default pool installed, fully featured 5v5 roles training samples a historical
 game with probability 0.20 on every reset. Set `--history-rate 0` for pure self-play,
-or specify a positive rate to require a compatible pool. Other presets without an
-explicit pool retain pure self-play. One randomly assigned seat uses frozen greedy
+or specify a positive rate to require a compatible pool. Other configurations use
+pure self-play unless you specify a pool or a positive rate. One randomly assigned seat uses frozen greedy
 actions for the entire game. The learner keeps epsilon exploration and stores both
 sides in acting-side replay. Evaluation still uses the fixed random opponent.
 

@@ -10,6 +10,8 @@ namespace BoardGame.Buffs
         private Action? _onStartDribbleListener;
         private bool _modifierActive;
 
+        public int ActiveCount => _modifierActive ? 1 : 0;
+
         public void Attach(Player player)
         {
             if (_attachedPlayer != null) return;

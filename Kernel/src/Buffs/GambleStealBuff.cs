@@ -10,6 +10,8 @@ namespace BoardGame.Buffs
     {
         public bool Enabled { get; set; }
 
+        public int ActiveCount => Enabled ? 1 : 0;
+
         public void Attach(Player player) { }
         public void Detach(Player player) { }
     }

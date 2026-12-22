@@ -173,6 +173,7 @@ public static class SnapshotWriter
                 {
                     type = buff.GetType().FullName,
                     stacks = buff.StackCount,
+                    active_count = buff.ActiveCount,
                     turns_left = player.GetBuffTurnsLeft(buff)
                 }).ToArray()
             };

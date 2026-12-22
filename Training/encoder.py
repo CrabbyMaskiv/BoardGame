@@ -53,6 +53,10 @@ class Encoder:
         self.n = self.vocabulary['max_players_per_team']
         self.skill_ids = self.vocabulary['skills']
         self.buff_ids = self.vocabulary['buffs']
+        self.buff_slots = self.buff_ids + self.vocabulary['extra_buff_slots']
+        legacy = dict(self.vocabulary, encoding_version=2)
+        del legacy['extra_buff_slots']
+        self.legacy_fingerprint = hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
         self.action_ids = self.skill_ids + self.vocabulary['control_actions']
         self.foci = self.vocabulary['defense_foci']
         self.fingerprint = hashlib.sha256(json.dumps(self.vocabulary, sort_keys=True).encode()).hexdigest()
@@ -101,13 +105,13 @@ class Encoder:
         self._check_bundle(state, feasible)
         own = state['current_turn_side']
         sign = _court_sign(state)
-        n, k, b, a = self.n, len(self.skill_ids), len(self.buff_ids), len(self.action_ids)
+        n, k, b, a = self.n, len(self.skill_ids), len(self.buff_slots), len(self.action_ids)
         zeros = lambda *shape: np.zeros(shape, dtype=np.float32)
         result = {
             'global_features': np.array([state['score'][own]/100, state['score'][1-own]/100,
                 own == state['current_offense_side'], state['shot_clock']/24], dtype=np.float32),
             'player_features': zeros(2*n, len(PLAYER_FEATURES)), 'player_mask': zeros(2*n),
-            'relations': zeros(2*n, 2*n, 2), 'skills': zeros(2*n, k, 2), 'buffs': zeros(2*n, b, 5),
+            'relations': zeros(2*n, 2*n, 2), 'skills': zeros(2*n, k, 2), 'buffs': zeros(2*n, b, 2),
             'action_mask': zeros(n+1, a), 'target_mask': zeros(n+1, a, 2*n),
             'parameter_mask': zeros(n+1, a, len(PARAMETERS)),
             'parameter_required': zeros(n+1, a, len(PARAMETERS)),
@@ -152,16 +156,17 @@ class Encoder:
             for group in ['feasible_skills', 'custom_skills']:
                 for skill, available in p[group].items():
                     result['skills'][slot, self._index(self.skill_ids, skill)] = [1, available]
-            buffs_by_type = {}
             for buff in p['buffs']:
-                index = self._index(self.buff_ids, buff['type'])
-                buffs_by_type.setdefault(index, []).append(buff)
-            for index, instances in buffs_by_type.items():
-                stacks = [buff['stacks'] for buff in instances if buff['stacks'] is not None]
-                timers = [buff['turns_left'] for buff in instances if buff['turns_left'] is not None]
-                # Zero or one instance keeps the original vector; multiple sources share this slot.
-                result['buffs'][slot, index] = [len(instances), bool(stacks), sum(stacks)/3,
-                    bool(timers), max(timers, default=0)/10]
+                name, turns = buff['type'], buff.get('turns_left')
+                if name == 'BoardGame.Buffs.MatchupDiscountBuff' and turns is not None:
+                    name += ':temporary'
+                elif name == 'BoardGame.Buffs.PocketPassCatchBuff' and turns == 2:
+                    name += ':2'
+                index = self._index(self.buff_slots, name)
+                # Earlier snapshots only recorded stacks and attachment.
+                count = buff.get('active_count', buff['stacks'] if buff['stacks'] is not None else 1)
+                result['buffs'][slot, index, 0] += 1
+                result['buffs'][slot, index, 1] += count
         active = next(doc for doc in feasible if doc['side'] == own)
         seen_actions = set()
         for action in active['actions']:
@@ -313,7 +318,7 @@ class Encoder:
             'state_flat_slices': slices, 'global_feature_names': GLOBAL_FEATURES,
             'player_feature_names': PLAYER_FEATURES, 'relation_names': ['matchup', 'pass_target'],
             'skill_channels': ['owned', 'feasible_without_turn_gate'],
-            'buff_channels': ['instance_count', 'has_stacks', 'total_stacks/3', 'has_timer', 'max_turns_left/10'],
+            'buff_slots': self.buff_slots, 'buff_channels': ['instance_count', 'active_count'],
             'parameter_names': PARAMETERS, 'continuous_parameter_names': CONTINUOUS,
             'bounds_channels': ['min', 'max', 'min_inclusive', 'max_inclusive'],
             'action_vector_order': ['action_one_hot', 'own_actor_or_none_one_hot',

@@ -36,6 +36,8 @@ namespace BoardGame.Buffs
             _info = info;
         }
 
+        public int ActiveCount => (_modifier?.GetValue(MatchManager.PhaseRebound) ?? 0) != 0 ? 1 : 0;
+
         public void Attach(Player player)
         {
             if (_modifier != null) return;

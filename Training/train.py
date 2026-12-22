@@ -45,6 +45,7 @@ def main():
     parser.add_argument('--checkpoint', type=Path)
     parser.add_argument('--continuous-samples', type=parse_sample_budget, default=2,
                         help='Positive joint draw count or product for dimension-based sampling')
+    parser.add_argument('--device', choices=('auto', 'cpu', 'cuda'), default='auto')
     parser.add_argument('--torch-threads', type=int, default=1)
     args = parser.parse_args()
     if args.episodes < 1 or not -(2**31) <= args.seed <= 2**31 - args.episodes:
@@ -69,6 +70,9 @@ def main():
         model = (load_model(args.checkpoint, encoder) if args.checkpoint else create_model(args.model_seed,
             uses_match_clock=config.get('max_game_seconds') is not None,
             uses_phase_budget=config.get('max_actions_per_phase') is not None))
+        from training_device import select_device
+        model.to(select_device(args.device))
+        policy_info["device"] = str(next(model.parameters()).device)
         policy = NeuralPolicy(model, encoder=encoder, continuous_samples=args.continuous_samples)
         policy_info.update({
             'model': checkpoint_metadata(encoder, model), 'model_seed': args.model_seed if not args.checkpoint else None,

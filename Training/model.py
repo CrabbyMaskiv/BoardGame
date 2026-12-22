@@ -3,11 +3,46 @@ import torch
 from torch import nn
 
 from encoder import (BASKET_RELATIVE_FEATURES, COURT_FRAME, MATCH_CLOCK_FEATURES, PHASE_BUDGET_FEATURE,
-                     SHOT_CLOCK_URGENCY_FEATURE, PLAYER_FEATURES, GLOBAL_FEATURES, Encoder)
+                     SHOT_CLOCK_URGENCY_FEATURE, PLAYER_FEATURES, GLOBAL_FEATURES, Encoder, observation_options)
+
+
+def legacy_buff_inputs(buffs):
+    """Rebuild v2 channels for saved policies, including repeated temporary effects."""
+    counts, active = buffs.reshape(*buffs.shape[:-1], 29, 2).unbind(-1)
+    old = buffs.new_zeros(*counts.shape[:-1], 27, 5)
+    old[..., 0] = counts[..., :27]
+    old[..., 14, 0] += counts[..., 27]
+    old[..., 19, 0] += counts[..., 28]
+    old[..., 24, 1] = counts[..., 24] > 0
+    old[..., 24, 2] = active[..., 24] / 3
+    for index, source in ((14, 27), (19, 19), (23, 23)):
+        old[..., index, 3] = counts[..., source] > 0
+        old[..., index, 4] = old[..., index, 3] / 10
+    second = counts[..., 28] > 0
+    old[..., 19, 3].masked_fill_(second, 1)
+    old[..., 19, 4].masked_fill_(second, .2)
+    return old.flatten(-2)
 
 
 class _QBase(nn.Module):
-    STATE_DIM = 2784
+    legacy_buffs = False
+
+    def enable_legacy_buffs(self):
+        # Preserve all learned parameters, optimizer slots and pool digests.
+        self.legacy_buffs = True
+        layers = self.layers if isinstance(self, QNetwork) else self.player
+        width = layers[0].in_features + (770 if isinstance(self, QNetwork) else 77)
+        with torch.random.fork_rng(devices=[]):
+            layers[0] = nn.Linear(width, layers[0].out_features)
+
+    def flat_inputs(self, state):
+        if not self.legacy_buffs:
+            return state
+        prefix, buffs, extra = state.split((1434, 580, self.STATE_DIM - 2014), dim=-1)
+        old = legacy_buff_inputs(buffs.unflatten(-1, (10, 58))).flatten(-2)
+        return torch.cat((prefix, old, extra), dim=-1)
+
+    STATE_DIM = 2014
     ACTION_DIM = 104
     BASKET_SLOTS = 10
     HIDDEN_DIMS = (256, 128)
@@ -44,12 +79,13 @@ class QNetwork(_QBase):
             raise ValueError('State/action dimensions do not match this network')
         if state.shape[:-1] != action.shape[:-1]:
             raise ValueError('State and action batch dimensions must match')
-        return self.layers(torch.cat((state, action), dim=-1)).squeeze(-1)
+        return self.layers(torch.cat((self.flat_inputs(state), action), dim=-1)).squeeze(-1)
 
     def candidate_scores(self, states, actions, lengths):
         """Score contiguous groups of actions with one first-layer state projection per group."""
         first = self.layers[0]
-        state_w, action_w = first.weight.split((self.STATE_DIM, self.ACTION_DIM), dim=1)
+        states = self.flat_inputs(states)
+        state_w, action_w = first.weight.split((states.shape[-1], self.ACTION_DIM), dim=1)
         base = nn.functional.linear(states, state_w, first.bias)
         if len(lengths) > 1:
             repeats = torch.as_tensor(lengths, device=states.device)
@@ -73,7 +109,7 @@ class SharedPlayerQNetwork(_QBase):
         # Same order as encoder.STATE_KEYS. Optional columns are zero-filled internally.
         p = 2 * self.n
         fields = len(PLAYER_FEATURES)
-        skills, buffs = 2 * len(enc.skill_ids), 5 * len(enc.buff_ids)
+        skills, buffs = 2 * len(enc.skill_ids), 2 * len(enc.buff_slots)
         self.state_widths = (len(GLOBAL_FEATURES), p*fields, p, p*p*2, p*skills, p*buffs)
         if sum(self.state_widths) != _QBase.STATE_DIM:
             raise ValueError('Unexpected shared player input layout')
@@ -113,7 +149,10 @@ class SharedPlayerQNetwork(_QBase):
                                          padded(budget, 1), padded(urgency, 1)), dim=1))
         mask = mask.unsqueeze(-1)
         player = player.reshape(batch, 2*n, -1)
-        inputs = torch.cat((player, skills.reshape(batch, 2*n, -1), buffs.reshape(batch, 2*n, -1),
+        buffs = buffs.reshape(batch, 2*n, -1)
+        if self.legacy_buffs:
+            buffs = legacy_buff_inputs(buffs)
+        inputs = torch.cat((player, skills.reshape(batch, 2*n, -1), buffs,
                             padded(distances, 2*n).unsqueeze(-1)), dim=2)
         base_players = self.player(inputs) * mask
         matchup, passing = relations.reshape(batch, 2*n, 2*n, 2).unbind(-1)
@@ -209,11 +248,64 @@ class RolePlayerQNetwork(SharedPlayerQNetwork):
 
         attack = self.offense(torch.cat((attackers, mean_defender, count / n), dim=2))
         defense = self.defense(torch.cat((defenders, target, has_target), dim=2))
+        attack, defense = self._communicate(attack, defense, assignments, mask, own_attacks)
         return torch.cat((torch.where(own_attacks, attack, defense),
                           torch.where(own_attacks, defense, attack)), dim=1) * mask
 
+    def _communicate(self, attack, defense, assignments, mask, own_attacks):
+        return attack, defense
 
-NETWORKS = {'mlp': QNetwork, 'shared': SharedPlayerQNetwork, 'roles': RolePlayerQNetwork}
+
+class PlayerAttention(nn.Module):
+    """Four independent 8-dimensional heads with a score-preserving residual."""
+    def __init__(self, cross):
+        super().__init__()
+        self.query = nn.Linear(128, 32, bias=False)
+        self.key_value = nn.Linear(128, 64, bias=False)
+        self.output = nn.Linear(32, 128, bias=False)
+        nn.init.zeros_(self.output.weight)
+        if cross:
+            self.matchup_bias = nn.Parameter(torch.tensor(1.))
+
+    def forward(self, players, sources, allowed, assignments=None):
+        def heads(x):
+            return x.unflatten(-1, (4, 8)).transpose(1, 2)
+
+        q = heads(self.query(players))
+        k, v = self.key_value(sources).chunk(2, dim=-1)
+        # Boolean masks include only valid players. Never expose a padded key.
+        bias = allowed
+        if assignments is not None:
+            bias = (assignments * self.matchup_bias).masked_fill(~allowed, -torch.inf)
+        context = nn.functional.scaled_dot_product_attention(
+            q, heads(k), heads(v), attn_mask=bias.unsqueeze(1))
+        return players + self.output(context.transpose(1, 2).flatten(2))
+
+
+class AttentionQNetwork(RolePlayerQNetwork):
+    architecture = 'role_attention_v1'
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.attack_cross = PlayerAttention(True)
+        self.defense_cross = PlayerAttention(True)
+        self.attack_self = PlayerAttention(False)
+        self.defense_self = PlayerAttention(False)
+        self.register_buffer('teammates', ~torch.eye(self.n, dtype=torch.bool), persistent=False)
+
+    def _communicate(self, attack, defense, assignments, mask, own_attacks):
+        own, other = mask.transpose(1, 2).bool().split(self.n, dim=2)
+        a = torch.where(own_attacks, own, other)
+        d = torch.where(own_attacks, other, own)
+        # Both teams read the same pre-attention state before communicating with teammates.
+        updated_a = self.attack_cross(attack, defense, d, assignments.transpose(1, 2))
+        updated_d = self.defense_cross(defense, attack, a, assignments)
+        return (self.attack_self(updated_a, updated_a, a & self.teammates),
+                self.defense_self(updated_d, updated_d, d & self.teammates))
+
+
+NETWORKS = {'mlp': QNetwork, 'shared': SharedPlayerQNetwork, 'roles': RolePlayerQNetwork,
+            'attention': AttentionQNetwork}
 
 
 def candidate_scores(model, states, actions, lengths):
@@ -244,6 +336,8 @@ def checkpoint_metadata(encoder, model=None):
         'court_frame': COURT_FRAME,
         'vocabulary_sha256': encoder.fingerprint,
     }
+    if model is not None and model.legacy_buffs:
+        metadata['legacy_buff_projection'] = True
     if uses_match_clock:
         metadata['match_clock_features'] = list(MATCH_CLOCK_FEATURES)
     if model is not None and model.uses_phase_budget:
@@ -260,7 +354,34 @@ def save_model(path, model, encoder):
         torch.save({'metadata': checkpoint_metadata(encoder, model), 'state_dict': model.state_dict()}, stream)
 
 
-def load_model(path, encoder, *, add_phase_budget=False, add_shot_clock_urgency=False, add_basket_relative=False):
+@torch.no_grad()
+def upgrade_buff_weights(model):
+    """Project v2 weights for fresh-optimizer training. Frozen opponents keep exact v2 inputs."""
+    if not model.legacy_buffs:
+        return model
+    flat = isinstance(model, QNetwork)
+    layers = model.layers if flat else model.player
+    first = layers[0]
+    players = 10 if flat else 1
+    start = 1434 if flat else first.in_features - 136
+    old = first.weight[:, start:start+135*players].reshape(first.out_features, players, 27, 5)
+    new = old.new_zeros(first.out_features, players, 29, 2)
+    new[..., :27, 0] = old[..., 0]
+    new[..., 24, 0] += old[..., 24, 1]
+    new[..., 24, 1] = old[..., 24, 2] / 3
+    # A single timed instance contributes the timer flag and its normalized duration.
+    for dest, source, turns in ((27, 14, 1), (19, 19, 1), (28, 19, 2), (23, 23, 1)):
+        w = old[..., source, :]
+        new[..., dest, 0] = w[..., 0] + w[..., 3] + w[..., 4] * (turns / 10)
+    first.weight = nn.Parameter(torch.cat((first.weight[:, :start], new.flatten(1),
+                                           first.weight[:, start+135*players:]), dim=1))
+    first.in_features = first.weight.shape[1]
+    model.legacy_buffs = False
+    return model
+
+
+def load_model(path, encoder, *, add_phase_budget=False, add_shot_clock_urgency=False, add_basket_relative=False,
+               add_attention=False, seed=0):
     checkpoint = torch.load(path, map_location='cpu', weights_only=True)
     metadata = checkpoint.get('metadata') or {}
     architecture = next((name for name, cls in NETWORKS.items() if cls.architecture == metadata.get('architecture')), None)
@@ -270,10 +391,28 @@ def load_model(path, encoder, *, add_phase_budget=False, add_shot_clock_urgency=
                          uses_phase_budget='phase_budget_feature' in metadata,
                          uses_shot_clock_urgency='shot_clock_urgency_feature' in metadata,
                          uses_basket_relative='basket_relative_features' in metadata)
+    expected = checkpoint_metadata(encoder, model)
+    if metadata.get('encoding_version') == 2:
+        expected.update(state_dim=model.STATE_DIM + 770, encoding_version=2,
+                        vocabulary_sha256=encoder.legacy_fingerprint)
+        model.enable_legacy_buffs()
+    elif metadata.get('legacy_buff_projection'):
+        model.enable_legacy_buffs()
+        expected = checkpoint_metadata(encoder, model)
     # Pre-rotation checkpoints have the same tensor layout. Reuse their weights unchanged.
-    if {'court_frame': COURT_FRAME, **metadata} != checkpoint_metadata(encoder, model):
+    if {'court_frame': COURT_FRAME, **metadata} != expected:
         raise ValueError('Checkpoint architecture or encoder vocabulary/version mismatch')
     model.load_state_dict(checkpoint['state_dict'], strict=True)
+    if add_attention and architecture != 'attention':
+        if architecture != 'roles':
+            raise ValueError('Attention requires a roles or attention checkpoint')
+        architecture = 'attention'
+        upgraded = create_model(seed, architecture=architecture, **observation_options(model))
+        if model.legacy_buffs:
+            upgraded.enable_legacy_buffs()
+        # Validate the legacy checkpoint strictly above and keep only new modules initialized.
+        upgraded.load_state_dict({**upgraded.state_dict(), **model.state_dict()}, strict=True)
+        model = upgraded
     if ((add_phase_budget and not model.uses_phase_budget)
             or (add_shot_clock_urgency and not model.uses_shot_clock_urgency)
             or (add_basket_relative and not model.uses_basket_relative)):
@@ -281,6 +420,8 @@ def load_model(path, encoder, *, add_phase_budget=False, add_shot_clock_urgency=
                                 uses_phase_budget=model.uses_phase_budget or add_phase_budget,
                                 uses_shot_clock_urgency=model.uses_shot_clock_urgency or add_shot_clock_urgency,
                                 uses_basket_relative=model.uses_basket_relative or add_basket_relative)
+        if model.legacy_buffs:
+            upgraded.enable_legacy_buffs()
         weights = model.state_dict()
         if isinstance(model, SharedPlayerQNetwork):
             # Disabled optional features occupy zero-filled slots. Zero their weights on activation.
@@ -295,7 +436,7 @@ def load_model(path, encoder, *, add_phase_budget=False, add_shot_clock_urgency=
             return upgraded
         first_layer = weights['layers.0.weight']
         # Insert missing state columns in encoder order, then preserve the complete old action block.
-        prefix = QNetwork.STATE_DIM + (len(MATCH_CLOCK_FEATURES) if model.uses_match_clock else 0)
+        prefix = QNetwork.STATE_DIM + 770 * model.legacy_buffs + (len(MATCH_CLOCK_FEATURES) if model.uses_match_clock else 0)
         columns = [first_layer[:, :prefix]]
         for feature, width in [('uses_phase_budget', 1), ('uses_shot_clock_urgency', 1),
                                ('uses_basket_relative', QNetwork.BASKET_SLOTS)]:
@@ -304,7 +445,7 @@ def load_model(path, encoder, *, add_phase_budget=False, add_shot_clock_urgency=
                 prefix += width
             elif getattr(upgraded, feature):
                 columns.append(first_layer.new_zeros(first_layer.shape[0], width))
-        columns.append(first_layer[:, model.STATE_DIM:])
+        columns.append(first_layer[:, -model.ACTION_DIM:])
         columns.append(first_layer.new_zeros(first_layer.shape[0], upgraded.ACTION_DIM - model.ACTION_DIM))
         weights['layers.0.weight'] = torch.cat(columns, dim=1)
         upgraded.load_state_dict(weights, strict=True)

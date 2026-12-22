@@ -1,4 +1,5 @@
 """Continuous parameter sampling shared by the neural policy and random opponent."""
+from functools import lru_cache
 from itertools import product
 import math
 
@@ -13,43 +14,48 @@ def parse_sample_budget(value):
     return count
 
 
+@lru_cache(maxsize=32)
+def _layout(sizes, budget, defaults):
+    """Indices into shuffled axes, in the same order as itertools.product."""
+    import numpy as np
+    head = [tuple(i % size for size in sizes) for i in range(min(max(sizes), budget))]
+    used = set(head)
+    tail = [row for row in product(*(range(size) for size in sizes)) if row not in used]
+    widths = [len(sizes) - max(0, i + 1 - (budget - defaults)) for i in range(budget)]
+    active = np.arange(len(sizes)) < np.asarray(widths)[:, None]
+    return head, tail, widths, active, sum(widths)
+
+
 def product_samples(specs, rng, spin_arc=None, *, attack_left=False):
-    """Sample distinct joint cells, covering each axis before filling the remaining budget."""
+    """Vectorize large grids while preserving the exact Random draw sequence."""
+    import numpy as np
     names = [p['name'] for p in specs]
-    # An acceleration marker fixes direction and extends the available movement range.
-    accelerated = 'r' in names and 'angle' not in names
     angles = 12 if spin_arc is None else max(1, math.ceil(12 * spin_arc[1] / math.pi))
-    limits = {'angle': angles, 'dist': 6 if accelerated else 5, 'r': 4}
-    sizes = [limits[name] for name in names]
+    limits = {'angle': angles, 'dist': 6 if 'r' in names and 'angle' not in names else 5, 'r': 4}
+    sizes = tuple(limits[name] for name in names)
     budget = math.ceil(math.prod(sizes) / len(sizes))
-    # Count each trailing engine-default form once, inside the total budget.
     defaults = 0
     for spec in reversed(specs):
         if not spec['optional']:
             break
         defaults += 1
-    defaults = min(defaults, budget - 1)
+    head, tail, widths, active, count = _layout(sizes, budget, min(defaults, budget-1))
     axes = [rng.sample(range(n), n) for n in sizes]
-    cells = [tuple(axis[i % len(axis)] for axis in axes) for i in range(min(max(sizes), budget))]
-    if len(cells) < budget:
-        used = set(cells)
-        remaining = [cell for cell in product(*axes) if cell not in used]
-        cells.extend(rng.sample(remaining, budget - len(cells)))
-    for i, cell in enumerate(cells):
-        omit = max(0, i + 1 - (budget - defaults))
-        params = {}
-        for spec, index, size in zip(specs[:len(specs) - omit], cell, sizes):
-            name = spec['name']
-            fraction = (index + rng.uniform(0.01, 0.99)) / size
-            if name == 'angle' and spin_arc is not None:
-                bearing, half_width = spin_arc
-                value = (bearing + (2 * fraction - 1) * half_width) % math.tau
-            elif name == 'angle' and spec['min'] == 0 and spec['max'] >= math.tau:
-                value = (math.tau * fraction + (math.pi if attack_left else 0)) % math.tau
-            else:
-                value = spec['min'] + (spec['max'] - spec['min']) * fraction
-            params[name] = value
-        yield params
+    coords = np.asarray(head + rng.sample(tail, budget-len(head)) if tail else head)
+    values = np.zeros(coords.shape, dtype=np.float64)
+    values[active] = [rng.uniform(0.01, 0.99) for _ in range(count)]
+    for col, (spec, axis) in enumerate(zip(specs, axes)):
+        fraction = (np.asarray(axis)[coords[:, col]] + values[:, col]) / len(axis)
+        if spec['name'] == 'angle' and spin_arc is not None:
+            bearing, half_width = spin_arc
+            value = (bearing + (2 * fraction - 1) * half_width) % math.tau
+        elif spec['name'] == 'angle' and spec['min'] == 0 and spec['max'] >= math.tau:
+            value = (math.tau * fraction + (math.pi if attack_left else 0)) % math.tau
+        else:
+            value = spec['min'] + (spec['max'] - spec['min']) * fraction
+        values[:, col] = value
+    for row, width in zip(values.tolist(), widths):
+        yield dict(zip(names[:width], row))
 
 
 def playable_templates(observation):

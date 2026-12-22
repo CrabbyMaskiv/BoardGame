@@ -28,8 +28,8 @@ class ModelTests(unittest.TestCase):
 
     def test_size_batch_scores_and_action_dependence(self):
         model = create_model(12)
-        self.assertEqual(sum(p.numel() for p in model.parameters()), 772609)
-        state = torch.zeros(3, 2784)
+        self.assertEqual(sum(p.numel() for p in model.parameters()), 575489)
+        state = torch.zeros(3, 2014)
         actions = torch.zeros(3, 104)
         actions[1, 0] = 1
         actions[2, 1] = 1
@@ -41,6 +41,32 @@ class ModelTests(unittest.TestCase):
             model(state[:1], actions)
         with self.assertRaises(ValueError):
             model(state[:, :-1], actions)
+
+    def test_v2_buff_checkpoint_and_warm_start(self):
+        from model import checkpoint_metadata, upgrade_buff_weights
+        with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as tmp:
+            for arch in ('mlp', 'shared', 'roles', 'attention'):
+                model = create_model(architecture=arch, uses_basket_relative=True)
+                meta = checkpoint_metadata(self.encoder, model)
+                meta.update(encoding_version=2, state_dim=model.STATE_DIM+770,
+                            vocabulary_sha256=self.encoder.legacy_fingerprint)
+                model.enable_legacy_buffs()
+                path = Path(tmp)/arch
+                torch.save(dict(metadata=meta, state_dict=model.state_dict()), path)
+                loaded = load_model(path, self.encoder)
+                state = torch.zeros(2, model.STATE_DIM)
+                state[:, 304:314] = 1
+                buffs = state[:, 1434:2014].view(2, 10, 29, 2)
+                buffs[:, :, 24] = torch.tensor([1., 3.])
+                buffs[:, :, [14, 27, 28, 23]] = 1
+                action = torch.zeros(2, model.ACTION_DIM)
+                expected = loaded(state, action).detach()
+                upgrade_buff_weights(loaded)
+                self.assertFalse(loaded.legacy_buffs)
+                torch.testing.assert_close(loaded(state, action), expected)
+                save_model(path.with_suffix('.pt'), loaded, self.encoder)
+                restored = load_model(path.with_suffix('.pt'), self.encoder)
+                torch.testing.assert_close(restored(state, action), expected)
 
     def test_seed_does_not_change_global_rng(self):
         before = torch.random.get_rng_state().clone()
@@ -208,7 +234,7 @@ class ModelTests(unittest.TestCase):
             restored = load_model(path, self.encoder, add_phase_budget=True)
             self.assertTrue(restored.uses_phase_budget)
             rng = torch.Generator().manual_seed(5)
-            states = torch.randn(3, 2787, generator=rng)
+            states = torch.randn(3, 2017, generator=rng)
             actions = torch.randn(3, 104, generator=rng)
             expanded = torch.cat((states, torch.tensor([[0.], [.5], [1.]])), dim=1)
             torch.testing.assert_close(restored(expanded, actions), model(states, actions))
@@ -254,11 +280,11 @@ class ModelTests(unittest.TestCase):
             original = create_model(8, uses_match_clock=True, uses_phase_budget=True, uses_shot_clock_urgency=True)
             save_model(path, original, self.encoder)
             model = load_model(path, self.encoder, add_basket_relative=True)
-            self.assertEqual((model.STATE_DIM, model.ACTION_DIM), (2799, 106))
+            self.assertEqual((model.STATE_DIM, model.ACTION_DIM), (2029, 106))
             weights = model.layers[0].weight
-            old = torch.cat((weights[:, :2789], weights[:, 2799:-2]), dim=1)
+            old = torch.cat((weights[:, :2019], weights[:, 2029:-2]), dim=1)
             self.assertTrue(torch.equal(old, original.layers[0].weight))
-            self.assertEqual(weights[:, 2789:2799].count_nonzero(), 0)
+            self.assertEqual(weights[:, 2019:2029].count_nonzero(), 0)
             self.assertEqual(weights[:, -2:].count_nonzero(), 0)
             self.obs.update(match_clock={'elapsed_seconds': 20, 'limit_seconds': 300, 'steps_remaining': 5800},
                             phase_actions_remaining=3)

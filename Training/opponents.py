@@ -124,6 +124,7 @@ class OpponentPool:
         if not self.path.is_file():
             raise FileNotFoundError(f'Initialize historical opponents first: {self.path}')
         self.encoder = encoder
+        self.device = next(learner.parameters()).device
         self.features = observation_options(learner)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS retired (digest TEXT PRIMARY KEY)')
@@ -231,7 +232,7 @@ class OpponentPool:
             model = load_model(self._file(name), self.encoder)
             if observation_options(model) != self.features:
                 raise ValueError(f'Incompatible historical opponent inputs: {name}')
-        return Matchup(name, self.rng.randrange(2), probs[name], len(probs), model.eval().requires_grad_(False))
+        return Matchup(name, self.rng.randrange(2), probs[name], len(probs), model.eval().requires_grad_(False).to(self.device))
 
     def finish(self, match, score, terminated):
         if not terminated or score[0] == score[1]:

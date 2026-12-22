@@ -10,6 +10,7 @@ import numpy as np
 
 from encoder import _to_basket, encode_observation_state, observation_options
 from environment import GameEnvironment
+from stage_timing import StageTimer
 from match_report import MatchLog
 from opponents import Matchup
 from learning import Transition, choose_index, choose_indices, encode_candidates
@@ -109,8 +110,12 @@ def score_shaping(before, after, acting_side, finished, scale):
     return scale * (next_margin - previous_margin)
 
 
-def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng, setup=None, history=None):
+def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rng, setup=None, history=None, timer=None):
     """Step environments concurrently and ingest results in fixed slot order."""
+    compact = next(model.parameters()).is_cuda
+    if timer is None:
+        from time import perf_counter
+        timer = StageTimer(perf_counter(), False)
     workers = min(args.env_workers, args.steps)
     features = observation_options(model)
     potentials = Potentials(args.position_potential, args.position_decay_ft,
@@ -118,7 +123,7 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
     check_net_reward = config.get('win_reward_half_life_seconds') is None
 
     def encode(obs):
-        return encode_candidates(obs, encoder, candidate_rng, args.continuous_samples, **features)
+        return encode_candidates(obs, encoder, candidate_rng, args.continuous_samples, compact=compact, timer=timer, **features)
 
     with ExitStack() as stack:
         envs = [stack.enter_context(GameEnvironment()) for _ in range(workers)]
@@ -132,11 +137,12 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
             for slot in range(batch_size):
                 if slots[slot] is None:
                     reset_args = (envs[slot], config, args.seed, next_episode, setup)
-                    result = pool.submit(reset_episode, *reset_args) if pool else reset_episode(*reset_args)
+                    result = (timer.call('reset', pool.submit, reset_episode, *reset_args) if pool
+                              else timer.call('reset', reset_episode, *reset_args))
                     resets.append((slot, next_episode, result))
                     next_episode += 1
             for slot, number, result in resets:
-                obs, rosters = result.result() if pool else result
+                obs, rosters = timer.call("reset", result.result) if pool else result
                 matchup = history.draw() if history else None
                 slots[slot] = Episode(number, obs, encode(obs), rosters, matchup=matchup)
                 if logs:
@@ -159,22 +165,23 @@ def collect_transitions(model, encoder, config, args, candidate_rng, behavior_rn
             for policy, seats in groups.items():
                 if len(seats) == 1:
                     i = seats[0]
-                    indices[i] = choose_index(policy, *observations[i], behavior_rng, epsilons[i])
+                    indices[i] = timer.call("inference", choose_index, policy, *observations[i], behavior_rng, epsilons[i])
                 else:
-                    choices = choose_indices(policy, [observations[i] for i in seats], behavior_rng,
+                    choices = timer.call("inference", choose_indices, policy, [observations[i] for i in seats], behavior_rng,
                                              [epsilons[i] for i in seats])
                     for i, choice in zip(seats, choices, strict=True):
                         indices[i] = choice
             pending = []
             for slot, (epsilon, index) in enumerate(zip(epsilons, indices)):
                 action = observations[slot][1][index]
-                result = pool.submit(envs[slot].step, action) if pool else envs[slot].step(action)
+                result = (timer.call('simulation_wait', pool.submit, envs[slot].step, action) if pool
+                          else timer.call('simulation_wait', envs[slot].step, action))
                 pending.append((slot, epsilon, index, result))
 
             for slot, epsilon, index, result in pending:
                 game = slots[slot]
                 step = start + slot + 1
-                next_obs, rewards, terminated, truncated, info = result.result() if pool else result
+                next_obs, rewards, terminated, truncated, info = timer.call("simulation_wait", result.result) if pool else result
                 state, candidates, vectors = game.encoded
                 before, after = game.observation['state']['score'], next_obs['state']['score']
                 delta = (after[0] - before[0]) - (after[1] - before[1])

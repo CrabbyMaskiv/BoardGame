@@ -25,28 +25,31 @@ from tests.paths import FIXTURES, TEST_OUTPUT, TRAINING_ROOT
 
 
 class LearningTests(unittest.TestCase):
-    def test_5v5_preset_and_overrides(self):
+    def test_training_arguments(self):
         flags = ['--output-dir', 'unused']
         _, plain = training_arguments(flags)
         self.assertFalse(plain.shot_clock_urgency)
         self.assertEqual(plain.steps, 12000)
-        _, args = training_arguments(flags + ['--steps', '80', '--preset', '5v5', '--no-match-logs'])
+        _, args = training_arguments(flags + ['--steps', '80', '--shot-clock-urgency', '--no-match-logs'])
         self.assertEqual(args.steps, 80)
         self.assertFalse(args.match_logs)
-        self.assertTrue(args.shot_clock_urgency and args.basket_relative and args.fast_training)
-        self.assertEqual(args.config.name, 'race_to_11_5v5_config.json')
-        self.assertEqual((args.architecture, args.eval_games, args.gamma), ('roles', 32, .999))
+        self.assertTrue(args.shot_clock_urgency)
+        self.assertFalse(args.basket_relative)
+        self.assertFalse(args.fast_training)
         for value, expected in [('product', 'product'), ('6', 6)]:
-            _, args = training_arguments(flags + ['--preset', '5v5', '--continuous-samples', value])
+            _, args = training_arguments(flags + ['--continuous-samples', value])
             self.assertEqual(args.continuous_samples, expected)
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             training_arguments(flags + ['--continuous-samples', '0'])
 
-    def test_5v5_preset_manifest(self):
+    def test_5v5_manifest(self):
         with tempfile.TemporaryDirectory(dir=TEST_OUTPUT) as directory:
             output = Path(directory)/'run'
             with redirect_stdout(StringIO()):
-                main(['--preset', '5v5', '--output-dir', str(output), '--steps', '1',
+                main(['--config', str(TRAINING_ROOT/'examples'/'race_to_11_5v5_config.json'),
+                      '--architecture', 'roles', '--randomize-setup', '--hybrid-reward',
+                      '--shot-clock-urgency', '--basket-relative', '--fast-training',
+                      '--learning-rate', '5e-6', '--output-dir', str(output), '--steps', '1',
                       '--eval-games', '0', '--history-rate', '0'])
             manifest = json.loads((output/'manifest.json').read_text())
             args = manifest['arguments']
@@ -54,7 +57,7 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(args['learning_rate'], 5e-6)
             self.assertEqual(args['history_rate'], 0)
             self.assertEqual(manifest['reward']['scheme'], 'hybrid')
-            self.assertEqual(manifest['model']['state_dim'], 2799)
+            self.assertEqual(manifest['model']['state_dim'], 2029)
 
     @classmethod
     def setUpClass(cls):
@@ -155,7 +158,7 @@ class LearningTests(unittest.TestCase):
 
     def test_multistep_signs_interleaving_and_budget_bootstrap(self):
         returns = MultiStepReturns(3, .5)
-        state = np.zeros(2784, np.float32)
+        state = np.zeros(2014, np.float32)
         action = np.zeros(104, np.float32)
 
         def add(game, value, same, end=False):
@@ -215,7 +218,7 @@ class LearningTests(unittest.TestCase):
             for param in model.parameters():
                 param.zero_()
         learner = DoubleDQN(model, gamma=.5, one_step_weight=.3, terminal_on_truncation=True)
-        s, a = np.zeros(2784, np.float32), np.zeros(104, np.float32)
+        s, a = np.zeros(2014, np.float32), np.zeros(104, np.float32)
         first = Transition(s, a, 0, s, a[None], False, False, False, shaping_reward=-.1)
         last = Transition(s, a, -4, s, a[None], True, False, True, shaping_reward=-.2)
         returns = MultiStepReturns(14, .5, keep_one_step=True)
@@ -238,7 +241,7 @@ class LearningTests(unittest.TestCase):
                 param.zero_()
         learner = DoubleDQN(model, gamma=.5, one_step_weight=.3, horizon_seed=123,
                             terminal_on_truncation=True)
-        s, a = np.zeros(2784, np.float32), np.zeros(104, np.float32)
+        s, a = np.zeros(2014, np.float32), np.zeros(104, np.float32)
         first = Transition(s, a, 0, s, a[None], False, False, False, shaping_reward=-.1)
         full = Transition(s, a, 2, s, a[None], True, False, True, steps=14, one_step=first)
         tail = Transition(s, a, 0, s, a[None], True, True, False)
@@ -257,7 +260,7 @@ class LearningTests(unittest.TestCase):
         self.assertAlmostEqual(metrics['loss'], (short*.6 + (63-short)*1.5)/64, places=6)
 
     def test_sampled_td_single_horizon_batches(self):
-        s, a = np.zeros(2784, np.float32), np.zeros(104, np.float32)
+        s, a = np.zeros(2014, np.float32), np.zeros(104, np.float32)
         first = Transition(s, a, 0, s, a[None], True, True, False)
         full = Transition(s, a, 1, s, a[None], True, True, False, steps=14, one_step=first)
         for weight in (0., 1.):
@@ -286,8 +289,8 @@ class LearningTests(unittest.TestCase):
             for param in model.parameters():
                 param.zero_()
         learner = DoubleDQN(model, gamma=1, terminal_on_truncation=True)
-        row = Transition(np.zeros(2784, np.float32), np.zeros(104, np.float32), .3,
-                         np.zeros(2784, np.float32), np.empty((0, 104), np.float32),
+        row = Transition(np.zeros(2014, np.float32), np.zeros(104, np.float32), .3,
+                         np.zeros(2014, np.float32), np.empty((0, 104), np.float32),
                          False, False, True, shaping_reward=-.1)
         metrics = learner.update([row])
         self.assertAlmostEqual(metrics['target_mean'], .2)
@@ -395,8 +398,8 @@ class LearningTests(unittest.TestCase):
     def test_update_and_target_sync(self):
         learner = DoubleDQN(create_model(1), target_interval=2)
         before = copy.deepcopy(learner.online.state_dict())
-        row = Transition(np.zeros(2784, np.float32), np.zeros(104, np.float32), 2.,
-                         np.zeros(2784, np.float32), np.empty((0,104), np.float32), True, True, False)
+        row = Transition(np.zeros(2014, np.float32), np.zeros(104, np.float32), 2.,
+                         np.zeros(2014, np.float32), np.empty((0,104), np.float32), True, True, False)
         metrics = learner.update([row]*4)
         self.assertTrue(np.isfinite(metrics['loss']))
         self.assertGreater(metrics['loss'], 0)
@@ -559,7 +562,7 @@ class LearningTests(unittest.TestCase):
         state, feasible = encoder.load(FIXTURES/'side_b')
         obs = {'state':state, 'feasible':feasible, 'decision_side':None}
         vector, actions, vectors = encode_candidates(obs, encoder, random.Random(1), 2)
-        self.assertEqual(vector.shape, (2784,))
+        self.assertEqual(vector.shape, (2014,))
         self.assertEqual(vectors.shape[1], 104)
         self.assertTrue(any(a['action_id']=='proceed' for a in actions))
         for action in actions:
@@ -590,7 +593,7 @@ class LearningTests(unittest.TestCase):
             final = load_model(output/'latest.pt', encoder)
             self.assertTrue(final.uses_match_clock)
             self.assertTrue(final.uses_phase_budget)
-            self.assertEqual(final.STATE_DIM, 2788)
+            self.assertEqual(final.STATE_DIM, 2018)
             self.assertTrue(any(not torch.equal(a,b) for a,b in zip(initial.parameters(),final.parameters())))
             rows = [json.loads(line) for line in (output/'metrics.jsonl').read_text().splitlines()]
             episode = next(r for r in rows if r['type']=='episode')

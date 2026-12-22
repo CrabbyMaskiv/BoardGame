@@ -133,6 +133,14 @@ public static class Verify
 
         // 7. 限时buff生命周期：AddBuff(buff,1) 在RefreshAll一次后移除
         var receiver = new Player("Receiver", 0, 0, 0, 0, 0, 0, 50);
+        var catchBonus = new CatchAndShootBuff();
+        receiver.AddBuff(catchBonus);
+        Check("Catch bonus starts inactive", catchBonus.ActiveCount, 0);
+        receiver.OnCatch.Invoke();
+        Check("Catch activates discount", catchBonus.ActiveCount, 1);
+        receiver.OnStartDribble.Invoke();
+        Check("Dribbling removes discount", catchBonus.ActiveCount, 0);
+        receiver.RemoveBuff(catchBonus);
         var timedBuff = new BoardGame.Buffs.PocketPassCatchBuff();
         receiver.AddBuff(timedBuff, 1);
         Check("限时buff已生效(+1投篮)", receiver.shooting.GetModifiedValue(), 1);

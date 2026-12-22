@@ -1,6 +1,6 @@
 # Neural action scoring
 
-The [base model](PROCEED_FOCUS.md) uses 104 action features, 2,888 total inputs, and 772,609 parameters. The [default race-to-11 task](LEARNING.md) adds four time and command features. The architecture below documents the original 79-feature version. Its weights are incompatible with the current input layer.
+The [base model](PROCEED_FOCUS.md) uses 104 action features, 2,118 total inputs, and 575,489 parameters. The [default race-to-11 task](LEARNING.md) adds four time and command features. The architecture below documents the original 79-feature version. Its weights are incompatible with the current input layer.
 
 ## Architecture and size
 

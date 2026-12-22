@@ -1,5 +1,6 @@
 {
-  "encoding_version": 2,
+  "encoding_version": 3,
+  "extra_buff_slots": ["BoardGame.Buffs.MatchupDiscountBuff:temporary", "BoardGame.Buffs.PocketPassCatchBuff:2"],
   "schema_version": 2,
   "max_players_per_team": 5,
   "skills": [

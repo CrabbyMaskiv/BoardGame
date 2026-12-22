@@ -12,10 +12,10 @@ from torch.nn import functional as F
 
 from encoder import COURT_FRAME, Encoder, observation_options
 from environment import GameEnvironment
-from formation import (MATCHUPS, VERSION, SetupValue, context, defend, load_head, move, optimize,
+from formation import (MATCHUPS, VERSION, SHARED_VERSION, IntrinsicPlayer, SetupValue, context, defend, load_head, move, optimize,
                        place_defense, responses, starting_attacks, vocabulary, wire)
 from learning import encode_candidates
-from model import candidate_scores, load_model
+from model import AttentionQNetwork, candidate_scores, load_model
 from rollout import match_config
 
 CONFIG = Path(__file__).parent / 'examples/race_to_11_5v5_config.json'
@@ -73,8 +73,7 @@ class Teacher:
         return float(scores[i]), actions[i]
 
 
-def collect(args):
-    teacher = Teacher(args.q, args.samples)
+def collect(args, teacher):
     generator = torch.Generator().manual_seed(args.seed)
     rows = []
     pending = []
@@ -135,7 +134,7 @@ def distill(rows, defense, args):
     return players, glob, attack, handler, torch.cat(targets), rows[-1]
 
 
-def fit(role, rows, args, source):
+def fit(role, rows, args, source, intrinsic=None):
     *features, targets, groups = rows
     # The same frozen Q weights can produce different labels under different input frames.
     teacher_info = dict(teacher_sha256=source)
@@ -150,18 +149,23 @@ def fit(role, rows, args, source):
     y_val = targets[validation]
     mean = targets[train].mean()
     scale = targets[train].std(unbiased=False).clamp_min(1e-5)
-    model = SetupValue(role)
+    device = getattr(args, 'device', 'cpu')
+    model = SetupValue(role, intrinsic).to(device)
+    x_val = [x.to(device) for x in x_val]
+    y_val = y_val.to(device)
+    mean, scale = mean.to(device), scale.to(device)
+    version = SHARED_VERSION if intrinsic is not None else VERSION
     model.center.copy_(mean)
     model.scale.copy_(scale)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr)
     best = float('inf')
     start = time.perf_counter()
     history = []
     for epoch in range(1, args.epochs + 1):
         model.train()
         for idx in train[torch.randperm(len(train))].split(args.batch):
-            prediction = model(*(x[idx] for x in features))
-            loss = F.smooth_l1_loss((prediction - targets[idx])/scale, torch.zeros_like(prediction))
+            prediction = model(*(x[idx].to(device) for x in features))
+            loss = F.smooth_l1_loss((prediction - targets[idx].to(device))/scale, torch.zeros_like(prediction))
             if not torch.isfinite(loss):
                 raise ValueError('Non-finite loss')
             optimizer.zero_grad(set_to_none=True)
@@ -176,10 +180,12 @@ def fit(role, rows, args, source):
         if mae < best:
             best = mae
             best_epoch = epoch
-            torch.save(dict(role=role, version=VERSION, vocabulary=vocabulary()[2], weights=model.state_dict(),
+            torch.save(dict(role=role, version=version, vocabulary=vocabulary()[2], weights=model.state_dict(),
                             **teacher_info, epoch=epoch, validation_mae=mae), args.out / 'best.pt')
     elapsed = time.perf_counter() - start
-    return dict(**teacher_info, parameters=sum(p.numel() for p in model.parameters()), train=len(train), validation=len(y_val),
+    return dict(**teacher_info, parameters=sum(p.numel() for p in model.parameters()),
+                frozen_parameters=sum(p.numel() for p in model.parameters() if not p.requires_grad),
+                train=len(train), validation=len(y_val),
                 baseline_mae=float((mean-y_val).abs().mean()), best_mae=best, epoch=best_epoch,
                 fit_seconds=elapsed, examples_per_second=len(train)*args.epochs/elapsed, validation_history=history)
 
@@ -188,16 +194,20 @@ def train(args):
     start = time.perf_counter()
     if args.mode == 'defense':
         source = digest(args.q)
-        rows = collect(args)
+        teacher = Teacher(args.q, args.samples)
+        rows = collect(args, teacher)
+        intrinsic = (IntrinsicPlayer.from_gameplay(teacher.model.player)
+                     if isinstance(teacher.model, AttentionQNetwork) else None)
     else:
         checkpoint = args.defense / 'best.pt'
         defense = load_head(checkpoint, 'defense')
+        intrinsic = defense.intrinsic
         source = digest(checkpoint)
         rows = torch.load(args.defense / 'examples.pt', map_location='cpu', weights_only=True)
         rows = distill(rows, defense, args)
     label_time = time.perf_counter()-start
     torch.save(rows, args.out / 'examples.pt')
-    stats = fit(args.mode, rows, args, source)
+    stats = fit(args.mode, rows, args, source, intrinsic)
     stats.update(label_seconds=label_time, labels_per_second=len(rows[-1])/label_time,
                  total_seconds=time.perf_counter()-start)
     save_json(args.out / 'metrics.json', stats)
@@ -300,6 +310,7 @@ def main():
     parser.add_argument('--defense', type=Path, help='Defense training directory')
     parser.add_argument('--offense', type=Path, help='Offense training directory')
     parser.add_argument('--seed', type=int, default=365100)
+    parser.add_argument('--device', choices=('auto', 'cpu', 'cuda'), default='auto')
     parser.add_argument('--threads', type=int, default=4)
     parser.add_argument('--openings', type=int, default=256, help='Number of independent opening seeds')
     parser.add_argument('--variants', type=int, default=4, help='Alternatives per seed')
@@ -324,6 +335,9 @@ def main():
             args.top > len(MATCHUPS) or min(args.steps, args.rounds, args.games, args.openings) < 0 or
             args.lr <= 0 or args.openings+args.games < 2):
         parser.error('Invalid search or training budget')
+    if args.mode != 'benchmark':
+        from training_device import select_device
+        args.device = str(select_device(args.device))
     torch.manual_seed(args.seed)
     torch.set_num_threads(args.threads)
     args.out.mkdir(parents=True, exist_ok=False)

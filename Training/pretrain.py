@@ -35,7 +35,7 @@ def collect(args, parser):
     if not -(2**31) <= args.seed <= 2**31 - args.games:
         parser.error('Collection seeds must fit int32')
     encoder = Encoder()
-    model = load_model(args.checkpoint, encoder).eval()
+    model = load_model(args.checkpoint, encoder).to(args.device).eval()
     if not model.uses_match_clock or model.uses_phase_budget != (config.get('max_actions_per_phase') is not None):
         parser.error('Checkpoint time and phase budget features must match the collection config')
     encode_options = observation_options(model)
@@ -133,6 +133,7 @@ def load_game(path, game, model):
 
 
 def fit_epoch(model, dataset, games, batch_size, rng, optimizer=None):
+    device = next(model.parameters()).device
     model.train(optimizer is not None)
     ordered = list(games)
     if optimizer is not None:
@@ -146,8 +147,8 @@ def fit_epoch(model, dataset, games, batch_size, rng, optimizer=None):
             rows = rng.permutation(len(targets)) if optimizer is not None else np.arange(len(targets))
             for offset in range(0, len(rows), batch_size):
                 index = rows[offset:offset+batch_size]
-                y = torch.from_numpy(targets[index])
-                prediction = model(torch.from_numpy(states[index]), torch.from_numpy(actions[index]))
+                y = torch.from_numpy(targets[index]).to(device)
+                prediction = model(torch.from_numpy(states[index]).to(device), torch.from_numpy(actions[index]).to(device))
                 loss = nn.functional.smooth_l1_loss(prediction, y)
                 if not torch.isfinite(loss):
                     raise ValueError('Non-finite Monte Carlo loss')
@@ -171,7 +172,7 @@ def fit(args, parser):
     if not 0 < args.validation_fraction < 1 or not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
         parser.error('Invalid validation fraction or learning rate')
     encoder = Encoder()
-    model = load_model(args.checkpoint, encoder)
+    model = load_model(args.checkpoint, encoder).to(args.device)
     if checkpoint_metadata(encoder, model) != manifest['model']:
         parser.error('Dataset encoding does not match checkpoint')
     games = summary['retained']
@@ -224,6 +225,7 @@ def main(argv=None):
     for command in (capture, train):
         command.add_argument('--checkpoint', type=Path, required=True)
         command.add_argument('--output-dir', type=Path, required=True)
+        command.add_argument('--device', choices=('auto', 'cpu', 'cuda'), default='auto')
         command.add_argument('--torch-threads', type=int, default=1)
     args = parser.parse_args(argv)
     if args.torch_threads < 1:
@@ -232,6 +234,8 @@ def main(argv=None):
         parser.error('games and continuous-samples must be positive')
     if args.command == 'fit' and (min(args.epochs, args.batch_size) < 1 or args.seed < 0):
         parser.error('epochs and batch-size must be positive; seed must be nonnegative')
+    from training_device import select_device
+    args.device = str(select_device(args.device))
     torch.set_num_threads(args.torch_threads)
     torch.use_deterministic_algorithms(True)
     (collect if args.command == 'collect' else fit)(args, parser)

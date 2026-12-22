@@ -37,6 +37,11 @@ def candidate_actions(observation, rng, continuous_samples=2):
     actions, seen = [], set()
     for template, spin_arc in playable_templates(observation):
         specs = template['parameters']
+        # Only immutable numeric parameters vary within a continuous-only template.
+        numeric = bool(specs) and all(p['kind'] == 'continuous' for p in specs)
+        if numeric:
+            group = (template['action_id'], json.dumps(template['actor'], sort_keys=True))
+            names = sorted(p['name'] for p in specs)
         discrete = []
         for spec in specs:
             kind = spec['kind']
@@ -57,7 +62,8 @@ def candidate_actions(observation, rng, continuous_samples=2):
             base = dict(zip((name for name, _ in discrete), choices))
             for parameters in _parameter_sets(specs, base, rng, continuous_samples, spin_arc, attack_left):
                 action = {'action_id': template['action_id'], 'actor': template['actor'], 'parameters': parameters}
-                key = json.dumps(action, sort_keys=True)
+                key = ((group, tuple((name, parameters[name]) for name in names if name in parameters))
+                       if numeric else json.dumps(action, sort_keys=True))
                 if key not in seen:
                     actions.append(action)
                     seen.add(key)

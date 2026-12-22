@@ -15,7 +15,7 @@ class EncoderTests(unittest.TestCase):
 
     def test_shapes_and_normalization(self):
         arrays = self.encoder.encode(self.state, self.feasible)
-        self.assertEqual(arrays['state_flat'].shape, (2784,))
+        self.assertEqual(arrays['state_flat'].shape, (2014,))
         self.assertEqual(arrays['player_features'].shape, (10, 30))
         np.testing.assert_array_equal(arrays['player_mask'], [1,0,0,0,0,1,1,0,0,0])
         self.assertAlmostEqual(float(arrays['player_features'][5,0]), 1.234567/46)
@@ -35,9 +35,9 @@ class EncoderTests(unittest.TestCase):
     def test_buff_null_and_zero_differ(self):
         arrays = self.encoder.encode(self.state, self.feasible)
         streak = self.encoder.buff_ids.index('BoardGame.Buffs.StreakShooterBuff')
-        timed = self.encoder.buff_ids.index('BoardGame.Buffs.PocketPassCatchBuff')
-        np.testing.assert_array_equal(arrays['buffs'][6,streak], [1,1,0,0,0])
-        np.testing.assert_allclose(arrays['buffs'][6,timed], [1,0,0,1,0.2])
+        timed = self.encoder.buff_slots.index('BoardGame.Buffs.PocketPassCatchBuff:2')
+        np.testing.assert_array_equal(arrays['buffs'][6,streak], [1,0])
+        np.testing.assert_allclose(arrays['buffs'][6,timed], [1,1])
 
     def test_action_mask_and_bounds(self):
         arrays = self.encoder.encode(self.state, self.feasible)
@@ -191,12 +191,23 @@ class EncoderTests(unittest.TestCase):
             {'type': streak, 'stacks': 2, 'turns_left': None},
         ])
         arrays = self.encoder.encode(self.state, self.feasible)
-        self.assertEqual(arrays['state_flat'].shape, (2784,))
-        for name, expected in [(entangle, [2, 0, 0, 0, 0]), (timed, [2, 0, 0, 1, .2]),
-                               (streak, [2, 1, 2/3, 0, 0])]:
-            np.testing.assert_allclose(arrays['buffs'][6, self.encoder.buff_ids.index(name)], expected)
+        self.assertEqual(arrays['state_flat'].shape, (2014,))
+        for name, expected in [(entangle, [2, 2]), (timed, [1, 1]),
+                               (timed + ':2', [1, 1]), (streak, [2, 2])]:
+            np.testing.assert_allclose(arrays['buffs'][6, self.encoder.buff_slots.index(name)], expected)
         buffs.reverse()
         np.testing.assert_array_equal(self.encoder.encode(self.state, self.feasible)['state_flat'], arrays['state_flat'])
+
+    def test_activation_and_temporary_discount(self):
+        player = self.state['teams'][0]['players'][1]
+        name = 'BoardGame.Buffs.MatchupDiscountBuff'
+        catch = 'BoardGame.Buffs.CatchAndShootBuff'
+        player['buffs'] = [dict(type=name, stacks=None, turns_left=t, active_count=1) for t in (None, 1, 1)]
+        player['buffs'].append(dict(type=catch, stacks=None, turns_left=None, active_count=0))
+        buffs = self.encoder.encode(self.state, self.feasible)['buffs']
+        self.assertEqual(buffs.shape, (10, 29, 2))
+        for key, expected in [(name, [1, 1]), (name + ':temporary', [2, 2]), (catch, [1, 0])]:
+            np.testing.assert_array_equal(buffs[6, self.encoder.buff_slots.index(key)], expected)
 
     def test_unknown_buff_rejected(self):
         self.state['teams'][0]['players'][1]['buffs'].append({'type': 'NewBuff'})
