@@ -1,14 +1,14 @@
 {
-  "id": "train-20261222T025652Z-1b1be487",
+  "id": "train-20261222T054049Z-f7679f55",
   "job": {
-    "id": "train-20261222T025652Z-1b1be487",
+    "id": "train-20261222T054049Z-f7679f55",
     "argv": [
       "-u",
       "learn.py",
       "--config",
       "examples/race_to_11_5v5_config.json",
       "--output-dir",
-      "artifacts/learning/train-20261222T025652Z-1b1be487",
+      "artifacts/learning/train-20261222T054049Z-f7679f55",
       "--history-pool",
       "artifacts/opponents",
       "--history-rate",
@@ -105,5 +105,5 @@
     "steps": 400000
   },
   "parts": 6,
-  "sha256": "f2304cdfa21e4fd92a43ad3be3ff4e90292a98f6626841f1c7c4263f2040792d"
+  "sha256": "1675209ce7875b9aa0dc7ab71d22ed07ce27c0ffc9dfe5b77440cd20c4a2daaa"
 }
