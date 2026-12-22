@@ -1,0 +1,26 @@
+{
+  "step": 20000,
+  "seconds": {
+    "evaluation": 314.87696927999997,
+    "reset": 6.494066762000784,
+    "generation": 106.99211658000047,
+    "encoding": 84.7362934909878,
+    "inference": 111.48648956900445,
+    "simulation_wait": 51.0306369159631,
+    "sampling": 0.05172618599999623,
+    "update": 188.08327764800015,
+    "other": 16.7876607610433
+  },
+  "share_pct": {
+    "evaluation": 35.76,
+    "reset": 0.74,
+    "generation": 12.15,
+    "encoding": 9.62,
+    "inference": 12.66,
+    "simulation_wait": 5.8,
+    "sampling": 0.01,
+    "update": 21.36,
+    "other": 1.91
+  },
+  "cuda_expansion_ms": null
+}
