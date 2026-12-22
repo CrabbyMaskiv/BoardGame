@@ -1,0 +1,570 @@
+{
+  "games": [
+    {
+      "seed": 21293111,
+      "learner_side": 0,
+      "score": [
+        11,
+        2
+      ],
+      "net_score": 9,
+      "steps": 2234,
+      "terminated": true,
+      "match_seconds": 282,
+      "forced_proceeds": 138,
+      "termination_reason": "target_score",
+      "terminal_reward": 1.2716837156315146,
+      "episode_return": 1.4516837156315145,
+      "truncated": false,
+      "win": true,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/kevin_durant.json",
+          "Config/andre_iguodala.json",
+          "Config/kyrie_irving.json",
+          "Config/klay_thompson.json",
+          "Config/kevin_love.json"
+        ],
+        [
+          "Config/stephen_curry.json",
+          "Config/lebron_james.json",
+          "Config/jr_smith.json",
+          "Config/tristan_thompson.json",
+          "Config/draymond_green.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293111,
+      "learner_side": 1,
+      "score": [
+        0,
+        0
+      ],
+      "net_score": 0,
+      "steps": 2435,
+      "terminated": false,
+      "match_seconds": 300,
+      "forced_proceeds": 185,
+      "termination_reason": "max_game_seconds",
+      "terminal_reward": 0.0,
+      "episode_return": 0.0,
+      "truncated": true,
+      "win": false,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/stephen_curry.json",
+          "Config/lebron_james.json",
+          "Config/jr_smith.json",
+          "Config/tristan_thompson.json",
+          "Config/draymond_green.json"
+        ],
+        [
+          "Config/kevin_durant.json",
+          "Config/andre_iguodala.json",
+          "Config/kyrie_irving.json",
+          "Config/klay_thompson.json",
+          "Config/kevin_love.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293112,
+      "learner_side": 0,
+      "score": [
+        8,
+        5
+      ],
+      "net_score": 3,
+      "steps": 2673,
+      "terminated": false,
+      "match_seconds": 300,
+      "forced_proceeds": 230,
+      "termination_reason": "max_game_seconds",
+      "terminal_reward": 0.0,
+      "episode_return": 0.06,
+      "truncated": true,
+      "win": false,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/andre_iguodala.json",
+          "Config/stephen_curry.json",
+          "Config/kevin_love.json",
+          "Config/jr_smith.json",
+          "Config/klay_thompson.json"
+        ],
+        [
+          "Config/draymond_green.json",
+          "Config/lebron_james.json",
+          "Config/tristan_thompson.json",
+          "Config/kyrie_irving.json",
+          "Config/kevin_durant.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293112,
+      "learner_side": 1,
+      "score": [
+        2,
+        4
+      ],
+      "net_score": 2,
+      "steps": 2698,
+      "terminated": false,
+      "match_seconds": 300,
+      "forced_proceeds": 239,
+      "termination_reason": "max_game_seconds",
+      "terminal_reward": 0.0,
+      "episode_return": 0.04,
+      "truncated": true,
+      "win": false,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/draymond_green.json",
+          "Config/lebron_james.json",
+          "Config/tristan_thompson.json",
+          "Config/kyrie_irving.json",
+          "Config/kevin_durant.json"
+        ],
+        [
+          "Config/andre_iguodala.json",
+          "Config/stephen_curry.json",
+          "Config/kevin_love.json",
+          "Config/jr_smith.json",
+          "Config/klay_thompson.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293113,
+      "learner_side": 0,
+      "score": [
+        12,
+        2
+      ],
+      "net_score": 10,
+      "steps": 1316,
+      "terminated": true,
+      "match_seconds": 168,
+      "forced_proceeds": 90,
+      "termination_reason": "target_score",
+      "terminal_reward": 1.4600938253124376,
+      "episode_return": 1.6600938253124375,
+      "truncated": false,
+      "win": true,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/kyrie_irving.json",
+          "Config/kevin_durant.json",
+          "Config/lebron_james.json",
+          "Config/tristan_thompson.json",
+          "Config/klay_thompson.json"
+        ],
+        [
+          "Config/kevin_love.json",
+          "Config/jr_smith.json",
+          "Config/stephen_curry.json",
+          "Config/andre_iguodala.json",
+          "Config/draymond_green.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293113,
+      "learner_side": 1,
+      "score": [
+        0,
+        11
+      ],
+      "net_score": 11,
+      "steps": 1824,
+      "terminated": true,
+      "match_seconds": 220,
+      "forced_proceeds": 115,
+      "termination_reason": "target_score",
+      "terminal_reward": 1.3618173093600945,
+      "episode_return": 1.5818173093600945,
+      "truncated": false,
+      "win": true,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/kevin_love.json",
+          "Config/jr_smith.json",
+          "Config/stephen_curry.json",
+          "Config/andre_iguodala.json",
+          "Config/draymond_green.json"
+        ],
+        [
+          "Config/kyrie_irving.json",
+          "Config/kevin_durant.json",
+          "Config/lebron_james.json",
+          "Config/tristan_thompson.json",
+          "Config/klay_thompson.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293114,
+      "learner_side": 0,
+      "score": [
+        12,
+        0
+      ],
+      "net_score": 12,
+      "steps": 928,
+      "terminated": true,
+      "match_seconds": 118,
+      "forced_proceeds": 69,
+      "termination_reason": "target_score",
+      "terminal_reward": 1.5796818954377947,
+      "episode_return": 1.8196818954377947,
+      "truncated": false,
+      "win": true,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/draymond_green.json",
+          "Config/kevin_love.json",
+          "Config/stephen_curry.json",
+          "Config/jr_smith.json",
+          "Config/kyrie_irving.json"
+        ],
+        [
+          "Config/kevin_durant.json",
+          "Config/lebron_james.json",
+          "Config/andre_iguodala.json",
+          "Config/tristan_thompson.json",
+          "Config/klay_thompson.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293114,
+      "learner_side": 1,
+      "score": [
+        5,
+        11
+      ],
+      "net_score": 6,
+      "steps": 2374,
+      "terminated": true,
+      "match_seconds": 289,
+      "forced_proceeds": 153,
+      "termination_reason": "target_score",
+      "terminal_reward": 1.263036212050179,
+      "episode_return": 1.383036212050179,
+      "truncated": false,
+      "win": true,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/kevin_durant.json",
+          "Config/lebron_james.json",
+          "Config/andre_iguodala.json",
+          "Config/tristan_thompson.json",
+          "Config/klay_thompson.json"
+        ],
+        [
+          "Config/draymond_green.json",
+          "Config/kevin_love.json",
+          "Config/stephen_curry.json",
+          "Config/jr_smith.json",
+          "Config/kyrie_irving.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293115,
+      "learner_side": 0,
+      "score": [
+        13,
+        8
+      ],
+      "net_score": 5,
+      "steps": 1883,
+      "terminated": true,
+      "match_seconds": 215,
+      "forced_proceeds": 149,
+      "termination_reason": "target_score",
+      "terminal_reward": 1.370274388071641,
+      "episode_return": 1.4702743880716411,
+      "truncated": false,
+      "win": true,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/andre_iguodala.json",
+          "Config/stephen_curry.json",
+          "Config/klay_thompson.json",
+          "Config/draymond_green.json",
+          "Config/kevin_love.json"
+        ],
+        [
+          "Config/jr_smith.json",
+          "Config/kevin_durant.json",
+          "Config/kyrie_irving.json",
+          "Config/lebron_james.json",
+          "Config/tristan_thompson.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293115,
+      "learner_side": 1,
+      "score": [
+        2,
+        11
+      ],
+      "net_score": 9,
+      "steps": 2303,
+      "terminated": true,
+      "match_seconds": 288,
+      "forced_proceeds": 164,
+      "termination_reason": "target_score",
+      "terminal_reward": 1.264254510140345,
+      "episode_return": 1.444254510140345,
+      "truncated": false,
+      "win": true,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/jr_smith.json",
+          "Config/kevin_durant.json",
+          "Config/kyrie_irving.json",
+          "Config/lebron_james.json",
+          "Config/tristan_thompson.json"
+        ],
+        [
+          "Config/andre_iguodala.json",
+          "Config/stephen_curry.json",
+          "Config/klay_thompson.json",
+          "Config/draymond_green.json",
+          "Config/kevin_love.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293116,
+      "learner_side": 0,
+      "score": [
+        10,
+        8
+      ],
+      "net_score": 2,
+      "steps": 2477,
+      "terminated": false,
+      "match_seconds": 300,
+      "forced_proceeds": 170,
+      "termination_reason": "max_game_seconds",
+      "terminal_reward": 0.0,
+      "episode_return": 0.04,
+      "truncated": true,
+      "win": false,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/tristan_thompson.json",
+          "Config/kevin_love.json",
+          "Config/andre_iguodala.json",
+          "Config/draymond_green.json",
+          "Config/klay_thompson.json"
+        ],
+        [
+          "Config/lebron_james.json",
+          "Config/kevin_durant.json",
+          "Config/kyrie_irving.json",
+          "Config/jr_smith.json",
+          "Config/stephen_curry.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293116,
+      "learner_side": 1,
+      "score": [
+        8,
+        2
+      ],
+      "net_score": -6,
+      "steps": 2472,
+      "terminated": false,
+      "match_seconds": 300,
+      "forced_proceeds": 180,
+      "termination_reason": "max_game_seconds",
+      "terminal_reward": 0.0,
+      "episode_return": -0.12,
+      "truncated": true,
+      "win": false,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/lebron_james.json",
+          "Config/kevin_durant.json",
+          "Config/kyrie_irving.json",
+          "Config/jr_smith.json",
+          "Config/stephen_curry.json"
+        ],
+        [
+          "Config/tristan_thompson.json",
+          "Config/kevin_love.json",
+          "Config/andre_iguodala.json",
+          "Config/draymond_green.json",
+          "Config/klay_thompson.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293117,
+      "learner_side": 0,
+      "score": [
+        8,
+        3
+      ],
+      "net_score": 5,
+      "steps": 2575,
+      "terminated": false,
+      "match_seconds": 300,
+      "forced_proceeds": 176,
+      "termination_reason": "max_game_seconds",
+      "terminal_reward": 0.0,
+      "episode_return": 0.1,
+      "truncated": true,
+      "win": false,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/kyrie_irving.json",
+          "Config/andre_iguodala.json",
+          "Config/jr_smith.json",
+          "Config/kevin_durant.json",
+          "Config/draymond_green.json"
+        ],
+        [
+          "Config/lebron_james.json",
+          "Config/tristan_thompson.json",
+          "Config/stephen_curry.json",
+          "Config/klay_thompson.json",
+          "Config/kevin_love.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293117,
+      "learner_side": 1,
+      "score": [
+        8,
+        4
+      ],
+      "net_score": -4,
+      "steps": 2679,
+      "terminated": false,
+      "match_seconds": 300,
+      "forced_proceeds": 213,
+      "termination_reason": "max_game_seconds",
+      "terminal_reward": 0.0,
+      "episode_return": -0.08,
+      "truncated": true,
+      "win": false,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/lebron_james.json",
+          "Config/tristan_thompson.json",
+          "Config/stephen_curry.json",
+          "Config/klay_thompson.json",
+          "Config/kevin_love.json"
+        ],
+        [
+          "Config/kyrie_irving.json",
+          "Config/andre_iguodala.json",
+          "Config/jr_smith.json",
+          "Config/kevin_durant.json",
+          "Config/draymond_green.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293118,
+      "learner_side": 0,
+      "score": [
+        11,
+        2
+      ],
+      "net_score": 9,
+      "steps": 1978,
+      "terminated": true,
+      "match_seconds": 233,
+      "forced_proceeds": 151,
+      "termination_reason": "target_score",
+      "terminal_reward": 1.3407219192462068,
+      "episode_return": 1.5207219192462067,
+      "truncated": false,
+      "win": true,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/klay_thompson.json",
+          "Config/tristan_thompson.json",
+          "Config/draymond_green.json",
+          "Config/kevin_durant.json",
+          "Config/jr_smith.json"
+        ],
+        [
+          "Config/stephen_curry.json",
+          "Config/lebron_james.json",
+          "Config/kevin_love.json",
+          "Config/kyrie_irving.json",
+          "Config/andre_iguodala.json"
+        ]
+      ]
+    },
+    {
+      "seed": 21293118,
+      "learner_side": 1,
+      "score": [
+        0,
+        11
+      ],
+      "net_score": 11,
+      "steps": 1356,
+      "terminated": true,
+      "match_seconds": 163,
+      "forced_proceeds": 105,
+      "termination_reason": "target_score",
+      "terminal_reward": 1.4708480086936735,
+      "episode_return": 1.6908480086936735,
+      "truncated": false,
+      "win": true,
+      "loss": false,
+      "rosters": [
+        [
+          "Config/stephen_curry.json",
+          "Config/lebron_james.json",
+          "Config/kevin_love.json",
+          "Config/kyrie_irving.json",
+          "Config/andre_iguodala.json"
+        ],
+        [
+          "Config/klay_thompson.json",
+          "Config/tristan_thompson.json",
+          "Config/draymond_green.json",
+          "Config/kevin_durant.json",
+          "Config/jr_smith.json"
+        ]
+      ]
+    }
+  ],
+  "wins": 9,
+  "losses": 0,
+  "truncated": 7,
+  "mean_episode_return": 0.8789007364964929,
+  "mean_win_seconds": 219.55555555555554,
+  "mean_net_score": 5.25
+}
